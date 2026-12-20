@@ -787,7 +787,7 @@ function Content() {
             </PanelSectionRow>
           )}
           <PanelSectionRow>
-            <ButtonItem layout="below" onClick={run("exit", `Disconnected, ${host()}'s monitors are back`)}>Disconnect</ButtonItem>
+            <ButtonItem layout="below" onClick={run("exit", `Disconnected from ${host()}`)}>Disconnect</ButtonItem>
           </PanelSectionRow>
         </PanelSection>
       )}
