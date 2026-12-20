@@ -1,0 +1,23 @@
+{
+  "name": "tailremote-decky",
+  "version": "1.11.6",
+  "description": "Steam Remote Play's Stream button on the Steam Deck, powered by TailRemote",
+  "type": "module",
+  "license": "AGPL-3.0-only",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/gooob5/tailremote-decky"
+  },
+  "scripts": {
+    "build": "rollup -c"
+  },
+  "devDependencies": {
+    "@decky/api": "^1.2.0",
+    "@decky/rollup": "^1.0.2",
+    "@decky/ui": "^5.0.4",
+    "@types/react": "^19.3.4",
+    "rollup": "^4.71.1",
+    "tslib": "^2.9.1",
+    "typescript": "^5.9.3"
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "name": "TailRemote",
+  "author": "gooob5",
+  "flags": [],
+  "api_version": 1,
+  "publish": {
+    "tags": [
+      "streaming"
+    ],
+    "description": "Steam Remote Play's Stream button, powered by TailRemote: stream games from your Linux PC to the Steam Deck over Tailscale, with Wake-on-LAN.",
+    "image": ""
+  }
+}
