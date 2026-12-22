@@ -1,4 +1,4 @@
-import asyncio, base64, fcntl, glob, json, os, shutil, socket, struct, subprocess, time, urllib.request
+import asyncio, base64, collections, fcntl, glob, json, os, shutil, socket, struct, subprocess, time, urllib.request
 import re
 import decky
 import logging, logging.handlers
@@ -28,6 +28,68 @@ class _HostName(logging.Filter):
         return True
 
 LOG.addFilter(_HostName())
+
+
+class _RecLog(logging.Handler):
+    """The latest log lines, waiting to go into HCPC's recording of the stream."""
+    def __init__(self):
+        super().__init__()
+        self.lines = collections.deque(maxlen=400)
+
+    def emit(self, record):
+        try:
+            self.lines.append((int(record.created * 1000), record.getMessage()[:400]))
+        except Exception:
+            pass
+
+
+REC_LOG = _RecLog()
+LOG.addHandler(REC_LOG)
+
+
+def _first(pattern):
+    for f in glob.glob(pattern):
+        try:
+            return int(open(f).read().split()[0])
+        except Exception:
+            pass
+    return None
+
+
+def _hwmon(name, item):
+    for d in glob.glob("/sys/class/hwmon/hwmon*"):
+        try:
+            if open(d + "/name").read().strip() == name:
+                return int(open(f"{d}/{item}").read())
+        except Exception:
+            pass
+    return None
+
+
+def _sensors():
+    """This Deck's side of a stream problem: Wi-Fi, battery, heat, load."""
+    o = {"cpu_c": _hwmon("k10temp", "temp1_input"), "gpu_c": _hwmon("amdgpu", "temp1_input"),
+         "watt": _hwmon("amdgpu", "power1_average"), "gpu": _first("/sys/class/drm/card*/device/gpu_busy_percent"),
+         "bat": _first("/sys/class/power_supply/BAT*/capacity"), "ac": _first("/sys/class/power_supply/AC*/online")}
+    for k in ("cpu_c", "gpu_c"):
+        o[k] = o[k] and o[k] // 1000
+    o["watt"] = o["watt"] and round(o["watt"] / 1e6, 1)
+    try:
+        o["load"] = float(open("/proc/loadavg").read().split()[0])
+        mem = dict(x.split(":") for x in open("/proc/meminfo").read().splitlines())
+        o["mem_free_mb"] = int(mem["MemAvailable"].split()[0]) // 1024
+    except Exception:
+        pass
+    try:
+        dev = next(os.path.basename(os.path.dirname(d)) for d in glob.glob("/sys/class/net/*/wireless"))
+        t = subprocess.run(["iw", "dev", dev, "link"], capture_output=True, text=True, timeout=2).stdout
+        for k, rx in (("wifi_dbm", r"signal: (-?\d+)"), ("wifi_mhz", r"freq: (\d+)"), ("wifi_tx", r"tx bitrate: ([\d.]+)"), ("wifi_rx", r"rx bitrate: ([\d.]+)")):
+            m = re.search(rx, t)
+            if m:
+                o[k] = float(m[1])
+    except Exception:
+        pass
+    return o
 
 def _ctx():
     import ssl
@@ -545,7 +607,7 @@ LAUNCH = "(window.__trTask = null, window.__trBusy = null, window.__trPrompt = n
 PROMPTHOOK = "window.__trPromptHook?1:(window.__trPromptHook=1,window.addEventListener('tailremote-game-state',e=>{const d=e.detail||{};if(d.state==='prompt')window.__trPrompt=d}),2)"
 ANSWER = "window.trPanel && trPanel.send ? trPanel.send(%s) : false"
 # Questions the Steam Deck answers in its own Remote Play dialogs; others show the PC's screen.
-VERSION = "1.14.10"
+VERSION = "1.15.0"
 NATIVE = ("ShowEula", "ShowLaunchOption", "SynchronizingCloud")
 # A question Steam on the PC is waiting on: fades after 7 s, as it lies over the top of the question.
 ASK = "(()=>{let b=document.getElementById('tr-ask');if(!b){b=document.createElement('div');b.id='tr-ask';b.style.cssText='position:fixed;left:50%%;top:14px;transform:translateX(-50%%);z-index:2147483647;background:rgba(14,20,27,.94);color:#fff;font:500 17px Motiva Sans,Arial,sans-serif;padding:12px 18px;border-radius:6px;max-width:84%%;text-align:center;pointer-events:none;box-shadow:0 4px 18px rgba(0,0,0,.5);border-left:4px solid #1a9fff';document.body.appendChild(b)}b.textContent=%s;b.style.transition='opacity .6s';b.style.opacity=1;clearTimeout(b.__t);b.__t=setTimeout(()=>{b.style.opacity=0},7000);return 1})()"
@@ -1512,11 +1574,63 @@ class Plugin:
             LOG.info(f"command {cmd}: {e}")
             return False
 
+    async def recording(self, value=None):
+        """Whether HCPC records the streams (it keeps the switch; this Deck remembers what it last set)."""
+        if value is not None:
+            _save_host_cfg(record=bool(value))
+            await self._rec_eval("window.trRec ? trRec.enable(%s) : false" % ("true" if value else "false"))
+            LOG.info("recording streams: %s", "on" if value else "off")
+        return _host_cfg().get("record", True) is not False
+
+    async def mark_problem(self, text=""):
+        """The user saw something wrong just now: a mark in the recording."""
+        ok = bool(await self._rec_eval("window.trRec ? trRec.mark(%s) : false" % json.dumps(str(text)[:200])))
+        LOG.info("recording: problem marked by the user%s", "" if ok else " (no stream page)")
+        return ok
+
+    async def _rec_eval(self, js):
+        v = _find(await asyncio.to_thread(_pages), True)
+        if not v:
+            return None
+        try:
+            return await asyncio.to_thread(_eval, v["webSocketDebuggerUrl"], js)
+        except Exception:
+            return None
+
+    async def _rec_loop(self):
+        """While a stream runs: this Deck's log lines and sensors go into the recording."""
+        streaming = False
+        while True:
+            await asyncio.sleep(2)
+            try:
+                if not DECKPAD.running():
+                    streaming = False
+                    continue
+                if not streaming:
+                    streaming = True
+                    if _host_cfg().get("record", True) is False:
+                        await self._rec_eval("window.trRec ? trRec.enable(false) : false")
+                    old = (time.time() - 180) * 1000  # the launch, not the session before
+                    while REC_LOG.lines and REC_LOG.lines[0][0] < old:
+                        REC_LOG.lines.popleft()
+                lines = list(REC_LOG.lines)[:100]
+                deck = await asyncio.to_thread(_sensors)
+                if await self._rec_eval("window.trRec ? trRec.push(%s) : false" % json.dumps({"k": "deck", "deck": deck, "log": lines})):
+                    for _ in lines:
+                        REC_LOG.lines.popleft()
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                LOG.debug("recording: %s", e)
+
     async def _main(self):
+        self._rec_task = asyncio.get_running_loop().create_task(self._rec_loop())
         LOG.info("backend %s loaded; TailRemote ports %s; tailscale %s, @HOST online %s", VERSION, _candidate_ports(), _tailscale(), _host_online())
 
     async def _unload(self):
-        pass
+        t = getattr(self, "_rec_task", None)
+        if t:
+            t.cancel()
 
     async def clear_viewer(self):
         pat = '--user-data-dir=[^ ]*tailremote-profile'

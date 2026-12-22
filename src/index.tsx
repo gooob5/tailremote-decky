@@ -48,6 +48,8 @@ const logRemote = callable<[string], void>("log");
 const setGain = callable<[number], string>("set_gain");
 type Limits = { fps: number; mbps: number; height: number };
 const streamLimits = callable<[Partial<Limits> | null], Limits>("stream_limits");
+const recording = callable<[boolean | null], boolean>("recording");
+const markProblem = callable<[string], boolean>("mark_problem");
 const promptGet = callable<[], any>("prompt_get");
 const promptState = callable<[string, string, string], boolean>("prompt_state");
 const promptAnswer = callable<[string, string, string], boolean>("prompt_answer");
@@ -346,7 +348,7 @@ const shortcutRunning = () => {
 // the PC's Steam stops a launch for a EULA or a launch option: the host sends the details,
 // the Deck shows Steam's own streaming dialog (streamingStore, as Remote Play does), and the
 // answer Steam's dialog would send to the streaming host is caught and sent to the PC instead.
-const TR_VERSION = "1.14.10";
+const TR_VERSION = "1.15.0";
 const SWRAP = ["AcceptStreamingEULA", "StreamingSetLaunchOption", "StreamingContinueStreamGame", "CancelStreamGame", "StreamingCancelStreamGame", "StreamingSetCloudConflictResolution"];
 // the PC's cloud-save times from Steam's action details: any number field named like local/remote time.
 function cloudTimes(d: any): { local: number; remote: number } | null {
@@ -774,6 +776,40 @@ function StreamLimits() {
   );
 }
 
+function Recording({ streaming }: { streaming: boolean }) {
+  const [on, setOn] = useState<boolean | null>(null);
+  useEffect(() => {
+    recording(null).then(setOn).catch(() => {});
+  }, []);
+  if (on === null) return null;
+  return (
+    <PanelSection title="Stream recording">
+      {streaming && on && (
+        <PanelSectionRow>
+          <ButtonItem
+            layout="below"
+            description="Marks this moment in the recording"
+            onClick={() => markProblem("").then((ok) => say(ok ? "Marked. Keep playing." : "TailRemote isn't streaming")).catch(() => say("Couldn't mark it"))}
+          >
+            Mark a problem
+          </ButtonItem>
+        </PanelSectionRow>
+      )}
+      <PanelSectionRow>
+        <ToggleField
+          label="Record streams"
+          description={`Kept on ${host()} only, to find problems afterwards`}
+          checked={on}
+          onChange={(v: boolean) => {
+            setOn(v);
+            recording(v).then(setOn).catch(() => say("Couldn't save the recording setting"));
+          }}
+        />
+      </PanelSectionRow>
+    </PanelSection>
+  );
+}
+
 function Content() {
   const [st, setSt] = useState<Status>({ page: "none", connected: false, steam: false });
   useEffect(() => {
@@ -833,6 +869,7 @@ function Content() {
           />
         </PanelSectionRow>
       </PanelSection>
+      <Recording streaming={st.page === "viewer"} />
       <StreamLimits />
       {st.page === "viewer" && (
         <PanelSection title="Stream">
