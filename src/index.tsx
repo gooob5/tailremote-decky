@@ -543,6 +543,7 @@ async function promptWatch(stop: () => boolean) {
 let watching = 0;
 let userExitAt = 0; // Exit game pressed on the Deck: the stream ending then isn't news
 let busy = 0;
+let launches = 0;
 async function play(appid: string) {
   if (Date.now() - busy < 8000) {
     log(`play: ${appid} already starting`);
@@ -554,6 +555,7 @@ async function play(appid: string) {
     return;
   }
   busy = Date.now();
+  const mine = ++launches;
   setStreaming(true);
   try {
     const ov = (window as any).appStore?.GetAppOverviewByAppID?.(Number(appid));
@@ -567,6 +569,11 @@ async function play(appid: string) {
         resumeShortcut();
         return;
       }
+      await endStream();
+      st.page = "none";
+    }
+    if (st.page === "picker") {
+      // Left open on its list: started afresh, so it comes to the front as this game.
       await endStream();
       st.page = "none";
     }
@@ -608,12 +615,27 @@ async function play(appid: string) {
         quitShortcut();
         return;
       }
-      resumeShortcut(); // back to TailRemote's launch screen
+      if (shortcutRunning() === true) resumeShortcut(); // back to TailRemote's launch screen
+      else {
+        // The stream was closed while the question was open.
+        await dress(appid, art, ov?.icon_hash || "", ov);
+        await sleep(400);
+        runShortcut();
+        log("play: started the TailRemote shortcut again");
+      }
       playing = true;
       void promptWatch(() => !playing);
       r = await playApp(appid, { ...art, gain: gain(), force: true }).finally(() => (playing = false));
     }
     log(`play: ${appid} ${r.ok ? "running" : "failed"}: ${r.why}`);
+    if (r.why === "left") {
+      // Disconnected or exited while it was starting; a newer launch looks after itself.
+      if (mine !== launches) return;
+      setStreaming(false);
+      if ((await getStatus().catch(() => null))?.page === "picker") quitShortcut();
+      backToGame();
+      return;
+    }
     if (!r.ok) setStreaming(false);
     if (!r.ok && r.why === "cancelled") {
       log("play: launch cancelled in Steam's dialog");
@@ -657,7 +679,7 @@ async function play(appid: string) {
   } catch (e) {
     log(`play: error ${e}`);
   } finally {
-    busy = 0;
+    if (mine === launches) busy = 0;
   }
 }
 
@@ -784,6 +806,17 @@ function Recording({ streaming }: { streaming: boolean }) {
   if (on === null) return null;
   return (
     <PanelSection title="Stream recording">
+      <PanelSectionRow>
+        <ToggleField
+          label="Record streams"
+          description={`Games only, never the desktop. Kept on ${host()} to find problems afterwards`}
+          checked={on}
+          onChange={(v: boolean) => {
+            setOn(v);
+            recording(v).then(setOn).catch(() => say("Couldn't save the recording setting"));
+          }}
+        />
+      </PanelSectionRow>
       {streaming && on && (
         <PanelSectionRow>
           <ButtonItem
@@ -795,17 +828,6 @@ function Recording({ streaming }: { streaming: boolean }) {
           </ButtonItem>
         </PanelSectionRow>
       )}
-      <PanelSectionRow>
-        <ToggleField
-          label="Record streams"
-          description={`Kept on ${host()} only, to find problems afterwards`}
-          checked={on}
-          onChange={(v: boolean) => {
-            setOn(v);
-            recording(v).then(setOn).catch(() => say("Couldn't save the recording setting"));
-          }}
-        />
-      </PanelSectionRow>
     </PanelSection>
   );
 }
@@ -869,7 +891,7 @@ function Content() {
           />
         </PanelSectionRow>
       </PanelSection>
-      <Recording streaming={st.page === "viewer"} />
+      <Recording streaming={st.page === "viewer" && !!(st.app || st.steam || st.gameRunning)} />
       <StreamLimits />
       {st.page === "viewer" && (
         <PanelSection title="Stream">

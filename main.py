@@ -903,6 +903,7 @@ class Plugin:
         until the PC reports the game is running."""
         appid = str(appid)
         art = art if isinstance(art, dict) else {}
+        me = self._play_id = getattr(self, "_play_id", 0) + 1  # a newer launch, or leaving, ends this one
         global _host_label
         _host_label = str(art.get("host") or _host_label)[:40]
         LOG.info("play: app %s (%s)", appid, art.get("name", ""))
@@ -937,6 +938,9 @@ class Plugin:
             t0 = time.monotonic()
             deadline = t0 + (300 if nonsteam else 240)
         while time.monotonic() < deadline:
+            if me != self._play_id:
+                LOG.info("play: launch of %s left", appid)
+                return {"ok": False, "why": "left"}
             pages = await asyncio.to_thread(_pages)
             v, p = _find(pages, True), _find(pages, False)
             target = v or p
@@ -1551,6 +1555,9 @@ class Plugin:
     async def command(self, cmd):
         if cmd not in ("exit", "guide", "closeGame", "closeHost", "leave"):
             return False
+        if cmd in ("exit", "closeGame", "leave"):
+            self._play_id = getattr(self, "_play_id", 0) + 1  # a launch still waiting is over
+            self._prompt = self._prompt_state = None
         v = _find(await asyncio.to_thread(_pages), True)
         if not v:
             return False
@@ -1608,8 +1615,9 @@ class Plugin:
                     continue
                 if not streaming:
                     streaming = True
-                    if _host_cfg().get("record", True) is False:
-                        await self._rec_eval("window.trRec ? trRec.enable(false) : false")
+                    want = _host_cfg().get("record")  # also when it was switched while nothing streamed
+                    if want is not None:
+                        await self._rec_eval("window.trRec ? trRec.enable(%s) : false" % ("true" if want else "false"))
                     old = (time.time() - 180) * 1000  # the launch, not the session before
                     while REC_LOG.lines and REC_LOG.lines[0][0] < old:
                         REC_LOG.lines.popleft()
