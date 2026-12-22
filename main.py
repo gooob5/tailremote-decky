@@ -499,6 +499,299 @@ class _DeckPad:
 
 DECKPAD = _DeckPad()
 
+# ---------- any other controller, as this Deck's Steam sees it ----------
+# Steam on the Deck already knows how to read every kind of controller, and gives each one a virtual
+# Xbox pad ("Microsoft X-Box 360 pad N", 28DE:11FF) with the player's Steam Input layout applied. Those
+# pads are read here and handed to the stream page as ordinary gamepads; a game's rumble goes back the
+# same way, and Steam plays it on the real controller. The browser's own view of the same controller
+# (which only knows some makes) is hidden meanwhile, so nothing is sent twice. Which virtual pad belongs
+# to which controller comes from Steam (pads(), from the frontend): Steam renumbers them as they are used.
+PADS_JS = r"""(()=>{if(!window.trPanel||!trPanel.send)return 0;if(window.__trPadsSet)return 1;
+const raw=navigator.getGamepads.bind(navigator),pads=new Map();let hide=[],q=[],mode='auto',sent='';
+const hid=p=>{const m=/vendor: ([0-9a-f]{4}) product: ([0-9a-f]{4})/i.exec(p.id)||/^([0-9a-f]{4})-([0-9a-f]{4})-/i.exec(p.id);return !!m&&hide.includes((m[1]+m[2]).toLowerCase())};
+const tell=(t,p)=>{const e=new Event(t);e.gamepad=p;window.dispatchEvent(e)};
+// The browser's own pads: only what Steam doesn't have, so a new one waits a moment for Steam's list.
+const first=new Map(),shown=new Map(),ok=p=>{const now=performance.now();if(!first.has(p.index))first.set(p.index,now);return !hid(p)&&now-first.get(p.index)>2000};
+const mine=()=>[...raw()].map(p=>p&&p.connected&&ok(p)?p:null);
+navigator.getGamepads=()=>[...mine(),...pads.values()];
+window.addEventListener('gamepaddisconnected',e=>{if(e.isTrusted){first.delete(e.gamepad.index);shown.delete(e.gamepad.index)}});
+const look=()=>{const now=new Map(mine().filter(Boolean).map(p=>[p.index,p]));for(const [i,p] of [...shown])if(!now.has(i)){shown.delete(i);tell('gamepaddisconnected',p)}
+for(const [i,p] of now)if(!shown.has(i)){shown.set(i,p);tell('gamepadconnected',p)}};
+const make=i=>{const rum=(a,b,ms)=>{q.push('TRR:'+[i,a,b,ms].map(Math.round).join(',')+';');if(q.length>16)q.shift();return Promise.resolve('complete')};
+return{id:'TailRemote pad '+(i+1),index:100+i,mapping:'standard',connected:true,timestamp:0,axes:[0,0,0,0],buttons:Array.from({length:17},()=>({pressed:false,touched:false,value:0})),
+vibrationActuator:{type:'dual-rumble',playEffect:(t,o)=>rum(o.strongMagnitude*65535,o.weakMagnitude*65535,o.duration),reset:()=>rum(0,0,0)}}};
+window.__trPadsSet=(list,ids,m)=>{mode=m;hide=ids;look();
+for(const [i,p] of [...pads])if(!list.includes(i)){pads.delete(i);tell('gamepaddisconnected',p)}
+for(const i of list)if(!pads.has(i)){const p=make(i);pads.set(i,p);tell('gamepadconnected',p)}
+tick();return 1};
+window.__trPadsIn=(i,b,x,y,rx,ry,lt,rt)=>{const p=pads.get(i);if(p){for(let k=0;k<17;k++){const on=!!(b>>k&1),s=p.buttons[k];s.pressed=s.touched=on;s.value=on?1:0}
+p.buttons[6].value=lt/255;p.buttons[7].value=rt/255;p.axes=[x,y,rx,ry].map(v=>Math.max(-1,v/32767));p.timestamp=performance.now()}
+return q.length?q.splice(0).join(''):''};
+const tick=()=>{look();const c=!!(trPanel.status?trPanel.status():{connected:true}).connected;if(!c)sent='';else if(sent!==mode){trPanel.send({type:'pad-players',mode});sent=mode}};
+for(const p of raw())if(p&&p.connected){first.set(p.index,performance.now());tell('gamepaddisconnected',p)}
+setInterval(tick,1000);return 1})()"""
+
+_PAD_KEYS = {0x130: 0, 0x131: 1, 0x133: 2, 0x134: 3, 0x136: 4, 0x137: 5, 0x13a: 8, 0x13b: 9, 0x13d: 10, 0x13e: 11,
+             0x220: 12, 0x221: 13, 0x222: 14, 0x223: 15, 0x13c: 16}  # evdev -> the browser's standard layout
+_PAD_AXES = {0: 0, 1: 1, 3: 2, 4: 3, 2: 4, 5: 5}  # x y rx ry lt rt
+_PAD_MODES = ("auto", "one", "two")
+
+class _Pad:
+    """One virtual pad of Steam's: its state as the browser's standard gamepad has it, and its motors."""
+    def __init__(self, path):
+        import threading
+        self.fd = os.open(path, os.O_RDWR | os.O_NONBLOCK)
+        self.path, self.effect, self.lock = path, -1, threading.Lock()
+        try:
+            self.sync()
+        except OSError:
+            os.close(self.fd)
+            raise
+
+    def sync(self):
+        """Everything as it is right now (when it's opened, and when the kernel dropped events)."""
+        keys = bytearray(96)
+        fcntl.ioctl(self.fd, 0x80604518, keys)
+        self.bits = sum(1 << b for k, b in _PAD_KEYS.items() if keys[k >> 3] >> (k & 7) & 1)
+        self.axes, self.hat = [0] * 6, [0, 0]
+        for c in (*_PAD_AXES, 16, 17):
+            a = bytearray(24)
+            fcntl.ioctl(self.fd, 0x80184540 + c, a)
+            self.event(3, c, struct.unpack_from("<i", a)[0])
+
+    def event(self, kind, code, v):
+        if kind == 1 and code in _PAD_KEYS:
+            b = 1 << _PAD_KEYS[code]
+            self.bits = self.bits | b if v else self.bits & ~b
+        elif kind == 3 and code in _PAD_AXES:
+            self.axes[_PAD_AXES[code]] = v
+        elif kind == 3 and code in (16, 17):
+            self.hat[code - 16] = v
+
+    def read(self):
+        """Take in what is waiting; OSError when the pad is gone."""
+        while True:
+            try:
+                d = os.read(self.fd, 24 * 64)
+            except BlockingIOError:
+                return
+            if not d:
+                raise OSError("gone")
+            for _, _, kind, code, v in struct.iter_unpack("<qqHHi", d):
+                if kind == 0 and code == 3:
+                    self.sync()
+                else:
+                    self.event(kind, code, v)
+
+    def state(self):
+        x, y = self.hat
+        lt, rt = self.axes[4:]
+        b = self.bits | (y < 0) << 12 | (y > 0) << 13 | (x < 0) << 14 | (x > 0) << 15 | (lt > 30) << 6 | (rt > 30) << 7
+        return (int(b), *self.axes)
+
+    def used(self):
+        return bool(self.bits or self.hat[0] or self.hat[1] or max(self.axes[4:]) > 60 or max(map(abs, self.axes[:4])) > 12000)
+
+    def rumble(self, strong, weak, ms):
+        with self.lock:
+            if self.fd < 0 or (self.effect < 0 and not (strong or weak)):
+                return
+            if strong or weak:
+                e = bytearray(struct.pack("<HhHHHHH2xHH28x", 0x50, self.effect, 0, 0, 0, min(ms, 0x7fff), 0, strong, weak))
+                fcntl.ioctl(self.fd, 0x40304580, e)
+                self.effect = struct.unpack_from("<h", e, 2)[0]
+            os.write(self.fd, struct.pack("<qqHHi", 0, 0, 0x15, self.effect, 1 if strong or weak else 0))
+
+    def close(self):
+        try:
+            self.rumble(0, 0, 0)
+        except OSError:
+            pass
+        with self.lock:
+            os.close(self.fd)
+            self.fd = -1
+
+def _steam_pad(n):
+    """The input device of Steam's virtual pad n, None when there is none."""
+    for d in glob.glob("/sys/class/input/event*/device"):
+        try:
+            if open(d + "/name").read().strip() == f"Microsoft X-Box 360 pad {n}" and open(d + "/id/vendor").read().strip() == "28de":
+                return "/dev/input/" + d.split("/")[-2]
+        except OSError:
+            continue
+    return None
+
+class _Pads:
+    def __init__(self):
+        self.stop, self.want = None, []  # want: [{i: Steam's controller number, n: virtual pad, vid, pid, name}]
+        self.rumbles = 0
+        # Controllers touched during this stream. One that's only switched on isn't a player: the first
+        # one used is, as Steam itself has it.
+        self.used = set()
+
+    def running(self):
+        return self.stop is not None and not self.stop.is_set()
+
+    def start(self, ws_url):
+        import threading
+        if self.running():
+            return
+        self.used = set()
+        self.stop = threading.Event()
+        threading.Thread(target=self._run, args=(ws_url, self.stop), daemon=True).start()
+
+    def end(self):
+        if self.running():
+            self.stop.set()
+
+    def _run(self, ws_url, stop):
+        lost = None
+        try:
+            while not stop.is_set():
+                s = None
+                try:
+                    if _eval(ws_url, PADS_JS):
+                        s = _DeckPad._connect(ws_url)
+                except Exception as e:
+                    if lost is None:
+                        LOG.info("pads: connect %s", e)
+                if s:
+                    lost = None
+                    try:
+                        self._stream(s, stop)
+                    except Exception as e:
+                        LOG.info("pads: %s; reconnecting", e)
+                    finally:
+                        s.close()
+                if stop.is_set():
+                    break
+                lost = lost or time.monotonic()
+                if time.monotonic() - lost > 30:
+                    LOG.info("pads: stream page gone")
+                    break
+                stop.wait(1)
+                v = _find(_pages(), True)
+                if v:
+                    ws_url = v["webSocketDebuggerUrl"]
+        finally:
+            stop.set()
+
+    def _stream(self, s, stop):
+        """Until the page's connection ends: Steam's virtual pads to the page, rumble back."""
+        import select, threading
+        pads, told, look, gone, n = {}, None, 0.0, threading.Event(), 0
+        sent = {}
+
+        def send(js):
+            nonlocal n
+            n += 1
+            msg = json.dumps({"id": n, "method": "Runtime.evaluate", "params": {"expression": js}}).encode()
+            mask, ln = os.urandom(4), len(msg)
+            s.sendall((bytes([129, 128 | ln]) if ln < 126 else bytes([129, 254]) + struct.pack(">H", ln)) + mask + _mask(msg, mask))
+
+        def drain():
+            tail = b""
+            try:
+                while not stop.is_set():
+                    d = s.recv(65536)
+                    if not d:
+                        break
+                    tail += d
+                    end = 0
+                    for m in re.finditer(rb"TRR:(\d+),(\d+),(\d+),(\d+);", tail):
+                        end = m.end()
+                        i, strong, weak, ms = map(int, m.groups())
+                        p = pads.get(i)
+                        if not p:
+                            continue
+                        try:
+                            p.rumble(min(strong, 65535), min(weak, 65535), ms)
+                            if not (strong or weak):
+                                continue
+                            self.rumbles += 1
+                            if self.rumbles == 1 or self.rumbles % 500 == 0:
+                                LOG.info("pads: %d rumble(s) played", self.rumbles)
+                        except OSError as e:
+                            LOG.info("pads: rumble refused: %s", e)
+                    tail = tail[end:][-200:]
+            except OSError:
+                pass
+            gone.set()
+        threading.Thread(target=drain, daemon=True).start()
+        try:
+            while not stop.is_set() and not gone.is_set():
+                now = time.monotonic()
+                want = {w["i"]: w for w in self.want}
+                for i in [i for i, p in pads.items() if i not in want or p.n != want[i]["n"]]:
+                    pads.pop(i).close()
+                    sent.pop(i, None)
+                    if i in want:
+                        send(f"__trPadsIn({i},0,0,0,0,0,0,0)")  # renumbered: nothing stays held meanwhile
+                        look = 0
+                if set(want) - set(pads) and now - look > 0.5:
+                    look = now
+                    for i in set(want) - set(pads):
+                        dev = _steam_pad(want[i]["n"])
+                        try:
+                            if dev:
+                                pads[i] = _Pad(dev)
+                                pads[i].n = want[i]["n"]
+                                LOG.info("pads: %s is controller %s (Steam's pad %s)", want[i]["name"], i, want[i]["n"])
+                        except OSError as e:
+                            LOG.info("pads: %s: %s", dev, e)
+                self.used = {u for u in self.used if u[0] in want and want[u[0]]["id"] == u[1]}
+                for i, p in pads.items():
+                    if (i, want[i]["id"]) not in self.used and p.used():
+                        self.used.add((i, want[i]["id"]))
+                        LOG.info("pads: %s is in use", want[i]["name"])
+                here = [i for i in want if i in pads or (told and i in told[0])]
+                have = [i for i in here if (i, want[i]["id"]) in self.used]
+                tell = (have, sorted({want[i]["id"] for i in here}), _pad_players())
+                if tell != told:
+                    told = tell
+                    send("__trPadsSet(%s,%s,%s)" % tuple(map(json.dumps, tell)))
+                if not pads:
+                    stop.wait(0.2)
+                    continue
+                # The rumble comes back with the answers, so the page is asked at least every 15 ms.
+                ready = select.select([p.fd for p in pads.values()], [], [], 0.015)[0]
+                for i, p in list(pads.items()):
+                    if p.fd in ready:
+                        try:
+                            p.read()
+                        except OSError:
+                            pads.pop(i).close()
+                            sent.pop(i, None)
+                            send(f"__trPadsIn({i},0,0,0,0,0,0,0)")
+                            continue
+                    st = p.state()
+                    if i in told[0] and (st != sent.get(i) or not ready):
+                        sent[i] = st
+                        send("__trPadsIn(%d,%s)" % (i, ",".join(map(str, st))))
+                if ready:
+                    time.sleep(0.002)  # at most 500 a second, the newest state each time
+        finally:
+            for p in pads.values():
+                p.close()
+            if not gone.is_set():
+                try:
+                    send("__trPadsSet([],[],'auto')")
+                except OSError:
+                    pass
+
+PADS = _Pads()
+
+def _pad_players():
+    """Whose the first player is when the Deck's own controls and another controller are both there."""
+    global _pad_mode
+    if _pad_mode is None:
+        m = _host_cfg().get("pad_players")
+        _pad_mode = m if m in _PAD_MODES else "auto"
+    return _pad_mode
+
+_pad_mode = None
+
+
 # The Deck's stream limits go with the picker's link, so they hold from the first frame.
 LIMITS = """(() => { if (typeof items === 'undefined') return false; for (const x of items) if (x.url) {
  x.url = x.url.replace(/([?&])limits=[^&]*&?/, '$1').replace(/[?&]$/, ''); x.url += (x.url.includes('?') ? '&' : '?') + 'limits=%s'; }
@@ -944,6 +1237,7 @@ class Plugin:
                         return
                     ws = v["webSocketDebuggerUrl"]
                     await asyncio.to_thread(DECKPAD.start, ws)
+                    PADS.start(ws)
                     for js in (TASKHOOK, RESKIN):
                         await asyncio.to_thread(_eval, ws, js)
                     await asyncio.to_thread(_apply_volume, ws, self._volume)
@@ -1049,6 +1343,7 @@ class Plugin:
                     if not _host_cfg().get("no_deckpad"):
                         try:
                             await asyncio.to_thread(DECKPAD.start, ws)
+                            PADS.start(ws)
                         except Exception as e:
                             LOG.info("deckpad: %s", e)
                     try:
@@ -1335,6 +1630,7 @@ class Plugin:
             if v:
                 try:
                     await asyncio.to_thread(DECKPAD.start, v["webSocketDebuggerUrl"])
+                    PADS.start(v["webSocketDebuggerUrl"])
                 except Exception as e:
                     LOG.info("deckpad: %s", e)
         return {"ok": launched, "why": why}
@@ -1508,6 +1804,27 @@ class Plugin:
             LOG.info("stream limits: %s", _limits())
         return _limits()
 
+    async def pads(self, items):
+        """The controllers this Deck's Steam has, other than its own; from the frontend, on every change."""
+        want = []
+        for x in (items if isinstance(items, list) else [])[:8]:
+            try:
+                want.append({"i": int(x["i"]), "n": int(x["n"]), "id": "%04x%04x" % (int(x["vid"]) & 0xFFFF, int(x["pid"]) & 0xFFFF), "name": str(x.get("name") or "controller")[:60]})
+            except (KeyError, TypeError, ValueError):
+                pass
+        PADS.want = want
+        LOG.info("pads: Steam has %s", ", ".join(f"{w['name']} {w['id']} (pad {w['n']})" for w in want) or "no other controller")
+        return True
+
+    async def pad_players(self, mode=None):
+        """Read (no value) or choose how the Deck's own controls go with another controller."""
+        global _pad_mode
+        if mode in _PAD_MODES:
+            _save_host_cfg(pad_players=mode)
+            _pad_mode = mode
+            LOG.info("pads: players %s", mode)
+        return _pad_players()
+
     async def _uncover(self, quiet=False):
         for t in [_find(await asyncio.to_thread(_pages), True), _find(await asyncio.to_thread(_pages), False)]:
             if t:
@@ -1616,6 +1933,7 @@ class Plugin:
         if not v:
             return False
         if cmd in ("exit", "closeGame", "leave"):  # closeHost: the stream goes on, with its controller
+            PADS.end()
             await asyncio.to_thread(DECKPAD.end, v["webSocketDebuggerUrl"])
         if cmd == "exit":
             # Leave the PC's game running (reconnect), and give Chrome back its normal level:
@@ -1664,7 +1982,7 @@ class Plugin:
         while True:
             await asyncio.sleep(2)
             try:
-                if not DECKPAD.running():
+                if not (DECKPAD.running() or PADS.running()):
                     if streaming:
                         await asyncio.to_thread(DECK_JOURNAL.stop)
                     streaming = False

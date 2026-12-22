@@ -53,6 +53,8 @@ const markProblem = callable<[string], boolean>("mark_problem");
 const promptGet = callable<[], any>("prompt_get");
 const promptState = callable<[string, string, string], boolean>("prompt_state");
 const promptAnswer = callable<[string, string, string], boolean>("prompt_answer");
+const sendPads = callable<[Pad[]], boolean>("pads");
+const padPlayers = callable<[string | null], string>("pad_players");
 const clearViewer = callable<[], boolean>("clear_viewer");
 const VOL = "tailremote.volume";
 const gain = () => Number(localStorage.getItem(VOL) ?? 150);
@@ -103,6 +105,7 @@ async function connect(bigPicture: boolean) {
   }
   if (st.page === "none" && (await clearViewer().catch(() => false))) await sleep(3500);
   if (st.page === "none") runShortcut();
+  else if (shortcutRunning() === true) resumeShortcut(); // already open, maybe behind Steam's own pages
   if (!(await pick(bigPicture))) say(`TailRemote isn't answering on ${host()}`);
 }
 
@@ -798,6 +801,77 @@ function StreamLimits() {
   );
 }
 
+// ---------- any controller connected to the Deck ----------
+// Steam reads every kind of controller and gives each a virtual Xbox pad; the backend streams those.
+// Steam renumbers them while they are used, and tells nobody, so its list is looked at again and again.
+type Pad = { i: number; n: number; vid: number; pid: number; name: string };
+const steamPads = (): Pad[] => {
+  const list = (window as any).ControllerStore?.m_controllerList;
+  const out: Pad[] = [];
+  for (const c of Array.from(list || []) as any[]) {
+    const own = c?.eControllerType === 4 || (c?.unVendorID === 0x28de && c?.unProductID === 0x1205);
+    if (own || !(c?.nXInputIndex >= 0 && c.nXInputIndex < 16)) continue; // no virtual pad: Steam Input is off for it
+    out.push({ i: c.nControllerIndex, n: c.nXInputIndex, vid: c.unVendorID, pid: c.unProductID, name: c.strName || "" });
+  }
+  return out;
+};
+let padsTold = "[]";
+const watchPads = () =>
+  setInterval(() => {
+    let now: Pad[] = [];
+    try {
+      if (shortcutRunning() === true) now = steamPads();
+    } catch {
+      return;
+    }
+    const key = JSON.stringify(now);
+    if (key === padsTold) return;
+    padsTold = key;
+    sendPads(now).catch(() => (padsTold = ""));
+  }, 250);
+
+const PLAYERS = [
+  { data: "auto", label: "Automatic" },
+  { data: "one", label: "One player" },
+  { data: "two", label: "Two players" },
+];
+
+function Controllers() {
+  const [mode, setMode] = useState<string | null>(null);
+  const [pads, setPads] = useState<Pad[]>([]);
+  useEffect(() => {
+    padPlayers(null).then(setMode).catch(() => {});
+    const look = () => {
+      try {
+        setPads(steamPads());
+      } catch {}
+    };
+    look();
+    const t = setInterval(look, 2000);
+    return () => clearInterval(t);
+  }, []);
+  if (!mode || !pads.length) return null;
+  return (
+    <PanelSection title="Controllers">
+      <PanelSectionRow>
+        <Field label="Connected" focusable>{pads.map((p) => p.name || "Controller").join(", ")}</Field>
+      </PanelSectionRow>
+      <PanelSectionRow>
+        <DropdownItem
+          label="Deck and controller"
+          description="Automatic: whichever you use is player 1; used at the same time, they are two players"
+          rgOptions={PLAYERS}
+          selectedOption={mode}
+          onChange={(o: any) => {
+            setMode(o.data);
+            padPlayers(o.data).then(setMode).catch(() => say("Couldn't save the controller setting"));
+          }}
+        />
+      </PanelSectionRow>
+    </PanelSection>
+  );
+}
+
 function Recording({ streaming }: { streaming: boolean }) {
   const [on, setOn] = useState<boolean | null>(null);
   useEffect(() => {
@@ -892,6 +966,7 @@ function Content() {
         </PanelSectionRow>
       </PanelSection>
       <Recording streaming={st.page === "viewer" && !!(st.app || st.steam || st.gameRunning)} />
+      <Controllers />
       <StreamLimits />
       {st.page === "viewer" && (
         <PanelSection title="Stream">
@@ -1091,6 +1166,7 @@ export default definePlugin(() => {
       };
     },
   };
+  const padTimer = watchPads();
   // A session that ended while Steam or the plugin was down leaves the shortcut dressed.
   setTimeout(() => {
     if (localStorage.getItem(DRESS) && shortcutRunning() === false) void undress("left over from an earlier session");
@@ -1102,6 +1178,7 @@ export default definePlugin(() => {
     icon: <Icon />,
     onDismount() {
       clearInterval(watching);
+      clearInterval(padTimer);
       rp.dispose();
       unHooks();
       promptUndo?.();
