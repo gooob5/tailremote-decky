@@ -427,6 +427,9 @@ class _DeckPad:
                                 if not d:
                                     break
                                 tail += d
+                                if b'__trPad is not' in d:
+                                    LOG.info('deckpad: the stream page was loaded again')
+                                    break
                                 end = 0
                                 for m in re.finditer(rb'TRH:([0-9a-f]{128});', tail):
                                     try:
@@ -524,8 +527,8 @@ window.__trPadsSet=(list,ids,m)=>{mode=m;hide=ids;look();
 for(const [i,p] of [...pads])if(!list.includes(i)){pads.delete(i);tell('gamepaddisconnected',p)}
 for(const i of list)if(!pads.has(i)){const p=make(i);pads.set(i,p);tell('gamepadconnected',p)}
 tick();return 1};
-window.__trPadsIn=(i,b,x,y,rx,ry,lt,rt)=>{const p=pads.get(i);if(p){for(let k=0;k<17;k++){const on=!!(b>>k&1),s=p.buttons[k];s.pressed=s.touched=on;s.value=on?1:0}
-p.buttons[6].value=lt/255;p.buttons[7].value=rt/255;p.axes=[x,y,rx,ry].map(v=>Math.max(-1,v/32767));p.timestamp=performance.now()}
+window.__trPadsIn=(i,b,x,y,rx,ry,lt,rt)=>{const p=pads.get(i);if(p){let ch=0;for(let k=0;k<17;k++){const on=!!(b>>k&1),s=p.buttons[k];if(s.pressed!==on)ch=1;s.pressed=s.touched=on;s.value=on?1:0}
+p.buttons[6].value=lt/255;p.buttons[7].value=rt/255;p.axes=[x,y,rx,ry].map(v=>Math.max(-1,v/32767));p.timestamp=performance.now();if(ch)window.dispatchEvent(new Event('tailremote-pad-changed'))}
 return q.length?q.splice(0).join(''):''};
 const tick=()=>{look();const c=!!(trPanel.status?trPanel.status():{connected:true}).connected;if(!c)sent='';else if(sent!==mode){trPanel.send({type:'pad-players',mode});sent=mode}};
 for(const p of raw())if(p&&p.connected){first.set(p.index,performance.now());tell('gamepaddisconnected',p)}
@@ -569,17 +572,25 @@ class _Pad:
             self.hat[code - 16] = v
 
     def read(self):
-        """Take in what is waiting; OSError when the pad is gone."""
+        """Take in what is waiting: every state with other buttons than the one before, and the newest.
+        OSError when the pad is gone."""
+        out, was = [], self.state()
         while True:
             try:
                 d = os.read(self.fd, 24 * 64)
             except BlockingIOError:
-                return
+                now = self.state()
+                return out if out and out[-1] == now else [*out, now]
             if not d:
                 raise OSError("gone")
             for _, _, kind, code, v in struct.iter_unpack("<qqHHi", d):
                 if kind == 0 and code == 3:
                     self.sync()
+                elif kind == 0:
+                    now = self.state()
+                    if now[0] != was[0]:
+                        out.append(now)
+                    was = now
                 else:
                     self.event(kind, code, v)
 
@@ -620,6 +631,8 @@ def _steam_pad(n):
         except OSError:
             continue
     return None
+
+PAD_SETTLE = 0.3  # Steam renumbers its pads at a controller's first press, and its list says so a little later
 
 class _Pads:
     def __init__(self):
@@ -681,6 +694,9 @@ class _Pads:
         import select, threading
         pads, told, look, gone, n = {}, None, 0.0, threading.Event(), 0
         sent = {}
+        waiting = {}  # controller: [since, its states]: a first press, until it's certain whose it is
+        sure = set()  # controllers Steam has just renumbered: no need to wait again
+        later = {}    # controller: when such a press ends
 
         def send(js):
             nonlocal n
@@ -697,6 +713,9 @@ class _Pads:
                     if not d:
                         break
                     tail += d
+                    if b"__trPadsIn is not" in d or b"__trPadsSet is not" in d:
+                        LOG.info("pads: the stream page was loaded again")
+                        break
                     end = 0
                     for m in re.finditer(rb"TRR:(\d+),(\d+),(\d+),(\d+);", tail):
                         end = m.end()
@@ -718,16 +737,41 @@ class _Pads:
                 pass
             gone.set()
         threading.Thread(target=drain, daemon=True).start()
+
+        def use(want, i):
+            self.used.add((i, want[i]["id"]))
+            LOG.info("pads: %s is in use", want[i]["name"])
+
+        def announce(want):
+            """Tell the page which controllers there are, when that changed."""
+            nonlocal told
+            here = [i for i in want if i in pads or (told and i in told[0])]
+            have = [i for i in here if (i, want[i]["id"]) in self.used]
+            tell = (have, sorted({want[i]["id"] for i in here}), _pad_players())
+            if tell != told:
+                told = tell
+                send("__trPadsSet(%s,%s,%s)" % tuple(map(json.dumps, tell)))
+
         try:
             while not stop.is_set() and not gone.is_set():
                 now = time.monotonic()
                 want = {w["i"]: w for w in self.want}
+                moved = {}
                 for i in [i for i, p in pads.items() if i not in want or p.n != want[i]["n"]]:
-                    pads.pop(i).close()
+                    p = pads.pop(i)
+                    p.close()
+                    later.pop(i, None)
+                    if i in waiting:
+                        moved[p.n] = waiting.pop(i)
                     sent.pop(i, None)
+                    sure.discard(i)
                     if i in want:
+                        sure.add(i)
                         send(f"__trPadsIn({i},0,0,0,0,0,0,0)")  # renumbered: nothing stays held meanwhile
                         look = 0
+                for i, w in want.items():
+                    if w["n"] in moved and (i, w["id"]) not in self.used:
+                        waiting[i] = [0, moved[w["n"]][1]]  # that press was this controller's
                 if set(want) - set(pads) and now - look > 0.5:
                     look = now
                     for i in set(want) - set(pads):
@@ -742,32 +786,49 @@ class _Pads:
                 self.used = {u for u in self.used if u[0] in want and want[u[0]]["id"] == u[1]}
                 for i, p in pads.items():
                     if (i, want[i]["id"]) not in self.used and p.used():
-                        self.used.add((i, want[i]["id"]))
-                        LOG.info("pads: %s is in use", want[i]["name"])
-                here = [i for i in want if i in pads or (told and i in told[0])]
-                have = [i for i in here if (i, want[i]["id"]) in self.used]
-                tell = (have, sorted({want[i]["id"] for i in here}), _pad_players())
-                if tell != told:
-                    told = tell
-                    send("__trPadsSet(%s,%s,%s)" % tuple(map(json.dumps, tell)))
+                        waiting.setdefault(i, [0 if i in sure else now, [p.state()]])
+                for i in [i for i, (t, _) in waiting.items() if now - t > PAD_SETTLE and i in pads]:
+                    use(want, i)
+                announce(want)
+                for i in [i for i in waiting if i in told[0]]:
+                    states, now_on = waiting.pop(i)[1], pads[i].state()
+                    press = now_on if now_on[0] else next((st for st in reversed(states) if st[0]), None)
+                    if press:
+                        # Steam keeps a part of a first press to itself, and it can be over already:
+                        # it lasts long enough for a game to see it.
+                        send("__trPadsIn(%d,%s)" % (i, ",".join(map(str, press))))
+                        later[i] = now + 0.06
                 if not pads:
                     stop.wait(0.2)
                     continue
                 # The rumble comes back with the answers, so the page is asked at least every 15 ms.
                 ready = select.select([p.fd for p in pads.values()], [], [], 0.015)[0]
                 for i, p in list(pads.items()):
+                    states = [p.state()]
                     if p.fd in ready:
                         try:
-                            p.read()
+                            states = p.read()
                         except OSError:
                             pads.pop(i).close()
-                            sent.pop(i, None)
+                            for x in (sent, waiting, later):
+                                x.pop(i, None)
                             send(f"__trPadsIn({i},0,0,0,0,0,0,0)")
                             continue
-                    st = p.state()
-                    if i in told[0] and (st != sent.get(i) or not ready):
-                        sent[i] = st
-                        send("__trPadsIn(%d,%s)" % (i, ",".join(map(str, st))))
+                    if i not in told[0]:
+                        if i in waiting:
+                            waiting[i][1] += states[:8]
+                        elif any(st[0] for st in states):
+                            waiting[i] = [0 if i in sure else now, states]
+                        continue
+                    if later.get(i, 0) > now:
+                        if not states[-1][0]:
+                            continue
+                    else:
+                        later.pop(i, None)
+                    for st in states:
+                        if st != sent.get(i) or not ready:
+                            sent[i] = st
+                            send("__trPadsIn(%d,%s)" % (i, ",".join(map(str, st))))
                 if ready:
                     time.sleep(0.002)  # at most 500 a second, the newest state each time
         finally:

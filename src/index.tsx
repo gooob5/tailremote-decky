@@ -828,7 +828,7 @@ const watchPads = () =>
     if (key === padsTold) return;
     padsTold = key;
     sendPads(now).catch(() => (padsTold = ""));
-  }, 250);
+  }, 100);
 
 const PLAYERS = [
   { data: "auto", label: "Automatic" },
