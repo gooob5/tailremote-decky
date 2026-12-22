@@ -1,4 +1,5 @@
-import asyncio, base64, glob, json, os, shutil, socket, struct, subprocess, time, urllib.request
+import asyncio, base64, fcntl, glob, json, os, shutil, socket, struct, subprocess, time, urllib.request
+import re
 import decky
 import logging, logging.handlers
 
@@ -158,8 +159,68 @@ def _eval(ws_url, expr):
 # trackpads, back buttons): its raw 64-byte reports are read here and handed to the stream page,
 # which sends them on; the PC replays them on a virtual Steam Deck controller. The page's own
 # gamepad copy of the controller is hidden meanwhile, so the PC doesn't get the input twice.
-DECKPAD_JS = "(()=>{if(!window.trPanel||!trPanel.send)return 0;if(window.__trPad)return 1;\nconst deck=p=>!!p&&(/28de/i.test(p.id)||/steam/i.test(p.id)),g=navigator.getGamepads.bind(navigator);\nnavigator.getGamepads=()=>[...g()].map(p=>deck(p)?null:p);\nconst b=new Uint8Array(64);window.__trPad=(h)=>{for(let i=0;i<64;i++)b[i]=parseInt(h.substr(i*2,2),16);return trPanel.send({type:'steamdeck',data:b})};\nlet up=false;const tick=()=>{const c=!!(trPanel.status?trPanel.status():{connected:true}).connected;if(c&&!up)trPanel.send({type:'steamdeck-hello',attrs:'',serial:''});up=c};tick();setInterval(tick,1000);return 2})()"
-DECKPAD_OFF = "window.__trPad&&window.trPanel&&trPanel.send({type:'steamdeck-off'})"
+# While the raw controller is passed through, the Deck's own Steam Input layout still moves this
+# Deck's pointer with the trackpads. That mouse input is dropped (the PC gets the trackpads from the
+# controller itself); what's left is the touchscreen, which the viewer maps to the PC's screen.
+# A trackpad press is also sent as a mouse click: right pad = left button, left pad = right button.
+DECKPAD_JS = r"""(()=>{if(!window.trPanel||!trPanel.send)return 0;window.__trPadOn=1;
+let st=document.getElementById('tr-padcss');if(!st){st=document.createElement('style');st.id='tr-padcss';st.textContent='#stage,#stage *{cursor:none!important}';document.head.appendChild(st)}
+if(window.__trPad){window.__trPadUp();return 1}
+const deck=p=>!!p&&(/28de/i.test(p.id)||/steam/i.test(p.id)),g=navigator.getGamepads.bind(navigator);
+navigator.getGamepads=()=>[...g()].map(p=>window.__trPadOn&&deck(p)?null:p);
+let pad=-1e9,drop=-1e9,clicks=0;const held=new Set();
+const click=want=>{for(const [bit,button] of [[1,0],[2,2]])if((want^clicks)&bit)trPanel.send({type:'pointer',action:'button',button,down:!!(want&bit)});clicks=want};
+const b=new Uint8Array(64);window.__trPad=h=>{for(let i=0;i<64;i++)b[i]=parseInt(h.substr(i*2,2),16);
+if(b[10]&30)pad=performance.now();click((b[10]&4?1:0)|(b[10]&2?2:0));trPanel.send({type:'steamdeck',data:b});const q=window.__trHaptics;return q&&q.length?q.splice(0).map(h=>'TRH:'+h+';').join(''):''};
+window.__trPadRelease=()=>click(0);
+const f=e=>{if(!window.__trPadOn||!e.isTrusted)return;const t=performance.now(),type=e.type,fromPad=t-pad<200||t-drop<80;
+if(type==='pointerdown'||type==='pointerup'){e.stopImmediatePropagation();return}
+if(type==='mouseup'&&held.delete(e.button))return;
+if(fromPad){drop=t;e.stopImmediatePropagation();e.preventDefault();return}
+if(type==='mousedown')held.add(e.button)};
+for(const t of ['pointerrawupdate','pointermove','pointerdown','pointerup','mousemove','mousedown','mouseup','click','auxclick','wheel','contextmenu'])window.addEventListener(t,f,{capture:true,passive:false});
+let up=false,shown='';window.__trPadUp=()=>{up=false;shown=''};
+const tick=()=>{if(!window.__trPadOn)return;const c=!!(trPanel.status?trPanel.status():{connected:true}).connected;
+if(c&&!up)trPanel.send({type:'steamdeck-hello',attrs:window.__trAttrs||'',serial:window.__trSerial||''});up=c;
+const gb=document.getElementById('gameButton');if(gb&&gb.getAttribute('aria-pressed')==='true')gb.click();
+if(!c)return;const m=performance.getEntriesByType('resource').map(r=>(r.name.match(/\/api\/sessions\/([^\/?]+)/)||[])[1]).filter(Boolean).pop();
+if(m&&m!==shown){shown=m;fetch('/api/sessions/'+m+'/stream',{method:'POST',headers:{'Content-Type':'application/json'},body:'{"showCursor":true}'}).catch(()=>{shown=''})}};
+tick();setInterval(tick,1000);return 2})()"""
+DECKPAD_OFF = "window.__trPad&&(window.__trPadRelease(),window.__trPadOn=0,document.getElementById('tr-padcss')?.remove(),window.trPanel&&trPanel.send({type:'steamdeck-off'}))"
+
+
+_HAPTICS = [0]  # rumble and trackpad reports played on this Deck
+
+
+def _feature(fd, data):
+    """Send a 64-byte feature report to the Deck controller."""
+    buf = bytearray(65)
+    buf[1:1 + len(data)] = bytes(data)
+    fcntl.ioctl(fd, 0xC0000000 | (65 << 16) | (0x48 << 8) | 0x06, buf)
+
+
+def _query(fd, cmd):
+    """A controller query (attributes, serial): the 64-byte reply in hex, "" when it can't be read."""
+    try:
+        for _ in range(3):
+            _feature(fd, cmd)
+            buf = bytearray(65)
+            fcntl.ioctl(fd, 0xC0000000 | (65 << 16) | (0x48 << 8) | 0x07, buf)
+            if buf[1] == cmd[0]:
+                return bytes(buf[1:]).hex()
+    except OSError:
+        pass
+    return ""
+
+
+def _imu(fd, on):
+    """The Deck sends zeros for the gyro until it's asked to: SDL's setting 48 (IMU mode),
+    raw accelerometer and raw gyro."""
+    try:
+        _feature(fd, [0x87, 3, 48, 0x18 if on else 0, 0])
+    except OSError as e:
+        LOG.info("deckpad: gyro %s", e)
+
 
 def _deck_hidraw():
     """The Deck controller's raw (vendor) interface: 28DE:1205, report descriptor 06 FF FF."""
@@ -188,6 +249,17 @@ class _DeckPad:
         if not dev or not os.access(dev, os.R_OK):
             LOG.info("deckpad: no readable Steam Deck controller (%s)", dev)
             return
+        ids = ""
+        try:
+            fd = os.open(dev, os.O_RDWR | os.O_NONBLOCK)
+            try:
+                ids = "window.__trAttrs=%s,window.__trSerial=%s;" % (json.dumps(_query(fd, [0x83])), json.dumps(_query(fd, [0xae, 0x15, 0x01])))
+            finally:
+                os.close(fd)
+        except OSError as e:
+            LOG.info("deckpad: ids %s", e)
+        if ids:
+            _eval(ws_url, ids + "1")
         if not _eval(ws_url, DECKPAD_JS):
             LOG.info("deckpad: stream page can't send the controller")
             return
@@ -210,12 +282,13 @@ class _DeckPad:
     def _run(cls, dev, ws_url, stop):
         import select, threading
         try:
-            fd = os.open(dev, os.O_RDONLY | os.O_NONBLOCK)
+            fd = os.open(dev, os.O_RDWR | os.O_NONBLOCK)
         except OSError as e:
             LOG.info('deckpad: open %s', e)
             stop.set()
             return
         n, lost = (0, None)
+        imu_at = 0.0
         try:
             while not stop.is_set():
                 try:
@@ -232,14 +305,33 @@ class _DeckPad:
 
                     def drain(s=s, gone=gone):
                         try:
-                            while not stop.is_set() and s.recv(65536):
-                                pass
+                            tail = b''
+                            while not stop.is_set():
+                                d = s.recv(65536)
+                                if not d:
+                                    break
+                                tail += d
+                                end = 0
+                                for m in re.finditer(rb'TRH:([0-9a-f]{128});', tail):
+                                    try:
+                                        _feature(fd, bytes.fromhex(m.group(1).decode()))
+                                        _HAPTICS[0] += 1
+                                        if _HAPTICS[0] == 1 or _HAPTICS[0] % 500 == 0:
+                                            LOG.info('haptics: %d report(s) played (last 0x%s)', _HAPTICS[0], m.group(1)[:2].decode())
+                                    except OSError as e:
+                                        LOG.info('haptics: report refused: %s', e)
+                                    end = m.end()
+                                tail = tail[end:][-200:]
                         except OSError:
                             pass
                         gone.set()
                     threading.Thread(target=drain, daemon=True).start()
                     try:
                         while not stop.is_set() and (not gone.is_set()):
+                            if time.monotonic() - imu_at > 3:
+                                # Steam on this Deck can reset it at any time.
+                                imu_at = time.monotonic()
+                                _imu(fd, True)
                             if not select.select([fd], [], [], 0.5)[0]:
                                 continue
                             r = os.read(fd, 64)
@@ -270,6 +362,7 @@ class _DeckPad:
                     LOG.info('deckpad: find %s', e)
         finally:
             stop.set()
+            _imu(fd, False)
             os.close(fd)
 
     @staticmethod
@@ -290,6 +383,22 @@ class _DeckPad:
 
 DECKPAD = _DeckPad()
 
+# The Deck's stream limits go with the picker's link, so they hold from the first frame.
+LIMITS = """(() => { if (typeof items === 'undefined') return false; for (const x of items) if (x.url) {
+ x.url = x.url.replace(/([?&])limits=[^&]*&?/, '$1').replace(/[?&]$/, ''); x.url += (x.url.includes('?') ? '&' : '?') + 'limits=%s'; }
+ return true; })()"""
+
+def _limits():
+    """The saved stream limits (0 = Automatic), as TailRemote's viewer accepts them."""
+    s = _host_cfg().get("stream")
+    s = s if isinstance(s, dict) else {}
+    ok = {"fps": (30, 60), "mbps": range(1, 51), "height": (360, 540, 720, 800, 1080, 1440)}
+    return {k: s[k] if type(s.get(k)) is int and s[k] in v else 0 for k, v in ok.items()}
+
+async def _send_limits(ws):
+    v = _limits()
+    return await asyncio.to_thread(_eval, ws, LIMITS % f"{v['fps']},{v['mbps']},{v['height']}")
+
 PICK = """(() => { const bp = %s;
  const all = [...document.querySelectorAll('body *')].filter((e) => {
   const t = (e.textContent || '').trim().toLowerCase();
@@ -305,6 +414,54 @@ PICK_GAME = """(() => { if (typeof items === 'undefined' || typeof go !== 'funct
  let i = items.findIndex((x) => bp(x) && mine(x)); if (i < 0) i = items.findIndex(bp); if (i < 0) return false;
  const it = items[i]; it.url = it.url.replace(/([?&])steam=[^&]*&?/, '$1').replace(/[?&]$/, '');
  sel = i; go(); return true; })()"""
+
+# Where the picked entry leads, and what a page that isn't the viewer yet looks like (no query: it can hold a token).
+PICKED_URL = """(() => { const it = typeof items === 'undefined' ? null : items[sel]; if (!it || !it.url) return '';
+ return it.url + (rparam ? (it.url.includes('?') ? '&' : '?') + rparam + '=' + encodeURIComponent(location.origin + '/') : ''); })()"""
+PAGE_STATE = """JSON.stringify([location.origin, document.readyState, document.title.slice(0, 60), !!window.trPanel,
+ ((document.getElementById('main-message') || document.getElementById('connectionSub') || {}).innerText || '').slice(0, 160),
+ (((typeof loadTimeDataRaw === 'undefined' ? {} : loadTimeDataRaw) || {}).errorCode || '')])"""
+
+class _Arrival:
+    """After the pick: makes sure the page really gets from the picker to the viewer. A page load can
+    die on the way (Chrome drops loads when a network changes) and nothing on the page tries again."""
+    def __init__(self, url=""):
+        self.url, self.stage, self.since, self.tries, self.done = url, None, time.monotonic(), 0, False
+
+    async def check(self, p, v, st):
+        if self.done or not (p or v):
+            return
+        if v and st.get("connected"):
+            self.done = True
+            if self.tries:
+                LOG.info("arrive: connected after %s more tries", self.tries)
+            return
+        stage = ("viewer" if "connected" in st else "blank") if v else "picker"
+        if stage != self.stage:
+            self.stage, self.since = stage, time.monotonic()
+        # Loading takes about a second; connecting has the viewer's own retries, so it gets far longer.
+        wait = (45 if stage == "viewer" else 7) + 5 * min(self.tries, 4)
+        if time.monotonic() - self.since < wait:
+            return
+        ws = (v or p)["webSocketDebuggerUrl"]
+        try:
+            state = await asyncio.to_thread(_eval, ws, PAGE_STATE)
+        except Exception as e:
+            state = f"no answer: {e}"
+        self.tries, self.since = self.tries + 1, time.monotonic()
+        LOG.info("arrive: still at the %s page after %s s, loading again (%s): %s", stage, wait, self.tries, state)
+        try:
+            js = f"(setTimeout(() => {{ location.href = {json.dumps(self.url)}; }}, 0), 1)" if self.url and stage != "viewer" \
+                else "(setTimeout(() => location.reload(), 0), 1)"
+            await asyncio.to_thread(_eval, ws, js)
+        except Exception as e:
+            LOG.info("arrive: %s", e)
+
+async def _picked_url(ws):
+    try:
+        return str(await asyncio.to_thread(_eval, ws, PICKED_URL) or "")
+    except Exception:
+        return ""  # the page is already on its way
 
 SHORTCUT = 0  # the TailRemote shortcut's app id on this Deck, from the frontend (host())
 BACKUP = os.path.join(decky.DECKY_PLUGIN_SETTINGS_DIR, "shortcut-art")
@@ -366,13 +523,10 @@ BANNER = "(()=>{let b=document.getElementById('tr-banner');if(!b){b=document.cre
 # The PC's mix can be quieter than Steam Remote Play's: the PC boosts the stream's sound by the
 # gain the quick menu sets, before encoding, so the Deck adds no delay. Drops any old
 # in-page boost and restores the page's volume.
-GAIN = """((g)=>{const t=window.__trg;if(t){try{t.c.close()}catch(e){}window.__trg=null}
-const v=document.getElementById('screen');if(v)v.volume=1;
-if(!window.trPanel||!trPanel.setGain)return 'host gain unsupported';
-return trPanel.setGain(g)?'host gain '+g:'not connected'})(%s)"""
+GAIN = "(()=>{const t=window.__trg;if(t){try{t.c.close()}catch(e){}window.__trg=null}const v=document.getElementById('screen');if(v)v.volume=1;if(window.trPanel&&trPanel.setGain)trPanel.setGain(%s);return 'ok'})()"
 # Remote Play parity: keep the PC's launch steps (Steam's console log), busy and lock notices,
 # and a copy of the stream's WebRTC stats, as the viewer gets them.
-TASKHOOK = r"""window.__trTaskHook2?1:(window.__trTaskHook2=1,window.addEventListener('tailremote-game-state',e=>{const d=e.detail||{};if(d.state==='task')window.__trTask=d;else if(d.state==='busy')window.__trBusy=d;else if(d.state==='steam')window.__trSteam=d;else if(['not-installed','downloading','installed','shaders','launching','not-started'].includes(d.state))window.__trGS=d}),
+TASKHOOK = r"""window.__trExitHook||(window.__trExitHook=1,window.addEventListener('beforeunload',()=>{if(!window.__trKeep&&window.trPanel&&trPanel.status().app)trPanel.closeGame()})),window.__trTaskHook2?1:(window.__trTaskHook2=1,window.addEventListener('tailremote-game-state',e=>{const d=e.detail||{};if(d.state==='task')window.__trTask=d;else if(d.state==='busy')window.__trBusy=d;else if(d.state==='steam')window.__trSteam=d;else if(['not-installed','downloading','installed','shaders','launching','not-started'].includes(d.state))window.__trGS=d}),
 (()=>{const P=RTCPeerConnection.prototype,g=P.getStats;if(P.__trWrap)return;P.__trWrap=1;P.getStats=function(...a){const r=g.apply(this,a);if(!a.length&&r&&r.then)r.then(x=>{const o={t:Date.now()};x.forEach(v=>{if(v.type==='inbound-rtp'&&v.kind==='video')o.v=v;else if(v.type==='inbound-rtp'&&v.kind==='audio')o.a=v;else if(v.type==='candidate-pair'&&v.nominated&&v.state==='succeeded')o.p=v;else if(v.type==='codec')(o.c=o.c||{})[v.id]=v.mimeType});window.__trStatsPrev=window.__trStats;window.__trStats=o}).catch(()=>{});return r}})(),2)"""
 STATUS = "window.trPanel ? Object.assign(trPanel.status(), {task: window.__trTask || null, busy: window.__trBusy || null, prompt: window.__trPrompt || null, steam: window.__trSteam || null, gs2: window.__trGS || null, canAnswer: !!trPanel.send}) : null"
 def _launch_id(appid, art):
@@ -386,20 +540,20 @@ def _launch_id(appid, art):
     return str(int(appid) << 32 | 0x02000000) if art.get("shortcut") else appid
 
 
-LAUNCH = "(window.__trTask = null, window.__trBusy = null, window.__trPrompt = null, window.__trSteam = null, window.__trGS = null, trPanel.launchApp('%s'))"
+LAUNCH = "(window.__trTask = null, window.__trBusy = null, window.__trPrompt = null, window.__trSteam = null, window.__trGS = null, trPanel.launchApp('%s', %s))"
 # Steam's question on the PC, with its details (EULAs, launch options), from a host with trsteam.py.
 PROMPTHOOK = "window.__trPromptHook?1:(window.__trPromptHook=1,window.addEventListener('tailremote-game-state',e=>{const d=e.detail||{};if(d.state==='prompt')window.__trPrompt=d}),2)"
 ANSWER = "window.trPanel && trPanel.send ? trPanel.send(%s) : false"
 # Questions the Steam Deck answers in its own Remote Play dialogs; others show the PC's screen.
-VERSION = "1.11.6"
+VERSION = "1.14.10"
 NATIVE = ("ShowEula", "ShowLaunchOption", "SynchronizingCloud")
-# A question Steam on the PC is waiting on: stays up until Steam moves on.
-ASK = "(()=>{let b=document.getElementById('tr-ask');if(!b){b=document.createElement('div');b.id='tr-ask';b.style.cssText='position:fixed;left:50%%;top:14px;transform:translateX(-50%%);z-index:2147483647;background:rgba(14,20,27,.94);color:#fff;font:500 17px Motiva Sans,Arial,sans-serif;padding:12px 18px;border-radius:6px;max-width:84%%;text-align:center;pointer-events:none;box-shadow:0 4px 18px rgba(0,0,0,.5);border-left:4px solid #1a9fff';document.body.appendChild(b)}b.textContent=%s;return 1})()"
+# A question Steam on the PC is waiting on: fades after 7 s, as it lies over the top of the question.
+ASK = "(()=>{let b=document.getElementById('tr-ask');if(!b){b=document.createElement('div');b.id='tr-ask';b.style.cssText='position:fixed;left:50%%;top:14px;transform:translateX(-50%%);z-index:2147483647;background:rgba(14,20,27,.94);color:#fff;font:500 17px Motiva Sans,Arial,sans-serif;padding:12px 18px;border-radius:6px;max-width:84%%;text-align:center;pointer-events:none;box-shadow:0 4px 18px rgba(0,0,0,.5);border-left:4px solid #1a9fff';document.body.appendChild(b)}b.textContent=%s;b.style.transition='opacity .6s';b.style.opacity=1;clearTimeout(b.__t);b.__t=setTimeout(()=>{b.style.opacity=0},7000);return 1})()"
 ASKOFF = "(()=>{const b=document.getElementById('tr-ask');if(b)b.remove();return 1})()"
 # Steam's own launch-step wording (Deck steamui LaunchApp_Action_*).
 STEPS = {"UpdatingAppInfo": "Checking configuration", "ShowEula": "Showing EULA", "DownloadingDepots": "Downloading content",
          "DownloadingWorkshop": "Downloading workshop", "UpdatingDRM": "Updating executable", "GettingLegacyKey": "Updating product key",
-         "RunningInstallScript": "Installed. Running the game's first-time setup", "ProcessingInstallScript": "Installed. Running the game's first-time setup",
+         "RunningInstallScript": "Running install script",  # ProcessingInstallScript passes on every launch; Steam shows nothing for it
          "CheckShaderDepotManifest": "Checking shaders", "SynchronizingControllerConfig": "Syncing controller settings",
          "SynchronizingControllerConfiguration": "Syncing controller settings", "ShowInterstitials": "Steam on @HOST is showing a notice",
          "Completed": "Starting the game",
@@ -447,7 +601,7 @@ def _ask_text(task, name):
     return "Steam on @HOST is waiting on you. Answer it on screen, and the game starts after."
 # Connection lost / reconnecting, in Steam's look (the viewer's own card, restyled).
 RESKIN = r"""document.getElementById('tr-reskin')?1:(()=>{const s=document.createElement('style');s.id='tr-reskin';
-s.textContent='#connection{background:rgba(10,14,20,.72)!important;backdrop-filter:none!important}#connection .connectionCard{background:#23262e!important;border-radius:4px!important;box-shadow:0 8px 32px rgba(0,0,0,.6)!important;font-family:"Motiva Sans",Arial,sans-serif!important;color:#dcdedf!important;min-width:420px}#connection .connectionBrand,#copyForAI,#dataSaverButton,#fallbackH264Button,#addVirtualButton,#switchDirection,#keepDirection{display:none!important}#connection button{background:#3d4450!important;color:#fff!important;border:0!important;border-radius:2px!important;padding:10px 22px!important;font:500 15px Motiva Sans,Arial,sans-serif!important}#connection button:focus,#connection button:hover{background:#1a9fff!important}#trExitBtn{margin-left:10px}';
+s.textContent='body:has(#tr-launch) #connection,body:has(#tr-launch) #tr-banner,body:has(#tr-launch) #tr-ask,body:has(#tr-ask) #tr-banner,body:has(#connection:not([hidden])) #tr-banner{display:none!important}#connection{background:rgba(10,14,20,.72)!important;backdrop-filter:none!important}#connection .connectionCard{background:#23262e!important;border-radius:4px!important;box-shadow:0 8px 32px rgba(0,0,0,.6)!important;font-family:"Motiva Sans",Arial,sans-serif!important;color:#dcdedf!important;min-width:420px}#connection .connectionBrand,#copyForAI,#dataSaverButton,#fallbackH264Button,#addVirtualButton,#switchDirection,#keepDirection{display:none!important}#connection button{background:#3d4450!important;color:#fff!important;border:0!important;border-radius:2px!important;padding:10px 22px!important;font:500 15px Motiva Sans,Arial,sans-serif!important}#connection button:focus,#connection button:hover{background:#1a9fff!important}#trExitBtn{margin-left:10px}';
 (document.head||document.documentElement).appendChild(s);
 let live=false,lostAt=0,tm=0;
 const fix=()=>{const c=document.getElementById('connection'),t=document.getElementById('connectionTitle');if(!c||!t)return;
@@ -570,7 +724,33 @@ def _magic(mac):
     finally:
         s.close()
 
+def _stream_volume(pct):
+    """Set the level of the viewer's audio on this Deck (PipeWire)."""
+    env = {k: v for k, v in os.environ.items() if k != "LD_LIBRARY_PATH"}
+    env["XDG_RUNTIME_DIR"] = f"/run/user/{os.getuid()}"
+    try:
+        out = subprocess.run(["pactl", "-f", "json", "list", "sink-inputs"], capture_output=True, env=env, timeout=5).stdout
+        ids = [str(i["index"]) for i in json.loads(out or b"[]") if str(i.get("properties", {}).get("application.name", "")) == "Google Chrome"]
+        for i in ids:
+            subprocess.run(["pactl", "set-sink-input-volume", i, f"{int(pct)}%"], env=env, timeout=5)
+        return len(ids)
+    except Exception as e:
+        LOG.info("volume: %s", e)
+        return 0
+
+
+def _apply_volume(ws, pct):
+    """The stream's volume: up to 100% on this Deck; above it the PC sends it louder, through its
+    limiter, because PipeWire above 100% cuts the peaks off (and 300% there is 27 times)."""
+    try:
+        _eval(ws, GAIN % max(1.0, pct / 100))
+    except Exception as e:
+        LOG.info("volume: %s", e)
+    return _stream_volume(min(100, pct))
+
+
 class Plugin:
+    _volume, _pad_task = 150, None
     _prompt, _prompt_state, _prompt_ws, _prompt_at = None, None, None, 0.0
     async def status(self):
         pages = await asyncio.to_thread(_pages)
@@ -585,6 +765,8 @@ class Plugin:
             out = {"page": "viewer", "connected": bool(st.get("connected")), "steam": bool(st.get("steam"))}
             if "gameRunning" in st:
                 out["gameRunning"] = bool(st.get("gameRunning"))
+            if st.get("app"):
+                out["app"] = str(st["app"])
             return out
         return {"page": "picker" if _find(pages, False) else "none", "connected": False, "steam": False}
 
@@ -621,13 +803,37 @@ class Plugin:
                 LOG.info("pick: picker page never appeared")
             if p:
                 try:
+                    await _send_limits(p["webSocketDebuggerUrl"])
                     if await asyncio.to_thread(_eval, p["webSocketDebuggerUrl"], PICK % ("true" if big_picture else "false")):
                         LOG.info("pick: clicked the picker entry")
+                        arrival = _Arrival(await _picked_url(p["webSocketDebuggerUrl"]))
+                        self._pad_task = asyncio.create_task(self._pad_when_connected(arrival))
                         return True
                 except Exception as e:
                     LOG.info(f"pick: {e}")
             await asyncio.sleep(0.5)
         return False
+
+    async def _pad_when_connected(self, arrival):
+        """Connect (no game): the controller goes to the PC as soon as the stream is up."""
+        for _ in range(240):
+            await asyncio.sleep(0.5)
+            try:
+                pages = await asyncio.to_thread(_pages)
+                v, p = _find(pages, True), _find(pages, False)
+                st = (await asyncio.to_thread(_eval, v["webSocketDebuggerUrl"], "window.trPanel ? trPanel.status() : null") or {}) if v else {}
+                await arrival.check(p, v, st)
+                if v and st.get("connected"):
+                    if _host_cfg().get("no_deckpad"):
+                        return
+                    ws = v["webSocketDebuggerUrl"]
+                    await asyncio.to_thread(DECKPAD.start, ws)
+                    for js in (TASKHOOK, RESKIN):
+                        await asyncio.to_thread(_eval, ws, js)
+                    await asyncio.to_thread(_apply_volume, ws, self._volume)
+                    return
+            except Exception as e:
+                LOG.info("deckpad: %s", e)
 
     async def play(self, appid, art=None):
         """Start a Steam game on the PC through TailRemote, Remote Play style: a
@@ -646,6 +852,8 @@ class Plugin:
         nonsteam = bool(art.get("shortcut") or art.get("target"))
         deadline = t0 + (300 if nonsteam else 180)
         picked = launched = False
+        arrival = None
+        looking_at, looking_shown = None, False  # the picker is up, without @HOST in it
         connected_at = None
         last_seen = time.monotonic()
         seen_any = False
@@ -696,17 +904,24 @@ class Plugin:
                 except Exception as e:
                     st = {}
                     LOG.info("play: status %s", e)
+                if arrival:
+                    await arrival.check(p, v, st)
                 if st.get("connected") and not launched and time.monotonic() >= retry_at:
                     connected_at = connected_at or time.monotonic()
                     if force and not closed_other:
                         closed_other = True
+                        # A current host quits its game, waits for it and then starts ours, all from
+                        # the forced launch below; an older one is asked to close it first.
                         try:
-                            await asyncio.to_thread(_eval, ws, "window.trPanel ? (trPanel.closeGame(), true) : false")
+                            new = await asyncio.to_thread(_eval, ws, "!!(window.trPanel && trPanel.launchApp.length > 1)")
+                            if not new:
+                                await asyncio.to_thread(_eval, ws, "window.trPanel ? (trPanel.closeGame(true), true) : false")
                         except Exception as e:
+                            new = False
                             LOG.info("play: close other %s", e)
                         LOG.info("play: closing the game @HOST was running, for %s", appid)
                         await asyncio.to_thread(_eval, ws, SETTEXT % (json.dumps("Closing the other game..."), -1))
-                        retry_at = time.monotonic() + 3
+                        retry_at = time.monotonic() + (0 if new else 3)
                         await asyncio.sleep(0.4)
                         continue
                     # The controller is on the PC before the game starts, as with Remote Play, so a
@@ -717,7 +932,7 @@ class Plugin:
                         except Exception as e:
                             LOG.info("deckpad: %s", e)
                     try:
-                        launched = bool(await asyncio.to_thread(_eval, ws, LAUNCH % _launch_id(appid, art)))
+                        launched = bool(await asyncio.to_thread(_eval, ws, LAUNCH % (_launch_id(appid, art), "true" if force else "false")))
                         if launched:
                             launch_at = time.monotonic()
                     except Exception as e:
@@ -762,17 +977,21 @@ class Plugin:
                                 failed = True
                                 break
                             if twait:
-                                pass  # asked below, once Steam has waited a moment (its own quick checks resolve at once)
+                                step_text = None  # the wait is on you, not on the earlier step
+                                # Asked below, once Steam has waited a moment (its own quick checks resolve at once)
                             else:
                                 if asked:
-                                    asked = False
+                                    # The time spent on the question isn't the earlier step's.
+                                    asked, step_text = False, None
                                     LOG.info("play: answered on @HOST, back to the launch screen")
                                     await asyncio.to_thread(_eval, ws, ASKOFF)
                                     want_cover = not st.get("gameRunning")
                                     deadline = max(deadline, time.monotonic() + 180)
                                     if want_cover:
                                         await asyncio.to_thread(_eval, ws, f"(document.getElementById('tr-launch') ? 1 : ({COVER})({cover})) && {MUTE}")
-                                if tname in STEPS and tname not in ("ProcessingShaderCache", "DownloadingDepots"):
+                                if tname in ("ProcessingShaderCache", "DownloadingDepots"):
+                                    step_text = None  # these have their own progress text
+                                elif tname in STEPS:
                                     step_text, step_since, step_shown, stuck_shown = STEPS[tname], time.monotonic(), -1, False
                                 if tname in STEPS and tname not in ("ProcessingShaderCache", "DownloadingDepots") and want_cover:
                                     await asyncio.to_thread(_eval, ws, SETTEXT % (json.dumps(STEPS[tname]), -1))
@@ -919,13 +1138,13 @@ class Plugin:
                             LOG.info("play: reveal %s", e)
                 # No word from Steam at all (older the PC helper): show the PC's screen, and say only what's known.
                 if launched and want_cover and not asked and not ss and not st.get("gameRunning") and last_state in (None, "installed", "launching", "nonsteam") \
-                        and now - max(connected_at or 0, state_at, task_at) > (150 if nonsteam else 45):
+                        and now - max(connected_at or 0, state_at, task_at) > 150:
                     LOG.info("play: %s not running after 45 s and no Steam status from @HOST; showing @HOST's screen", appid)
                     want_cover = False
                     deadline = max(deadline, now + 600)
                     try:
                         await asyncio.to_thread(_eval, ws, UNCOVER)
-                        await asyncio.to_thread(_eval, ws, BANNER % json.dumps(f"{name} hasn't started after {150 if nonsteam else 45} s. This is @HOST's screen, so you can see why."))
+                        await asyncio.to_thread(_eval, ws, BANNER % json.dumps(f"{name} hasn't started after {150} s. This is @HOST's screen, so you can see why."))
                     except Exception as e:
                         LOG.info("play: reveal %s", e)
                 if launched and st.get("gameRunning"):
@@ -942,15 +1161,26 @@ class Plugin:
                 try:
                     # Like Remote Play: the game starts through the PC's plain Steam (no Big Picture),
                     # on a display made at the Deck's resolution and refresh rate.
+                    await _send_limits(p["webSocketDebuggerUrl"])
                     picked = bool(await asyncio.to_thread(_eval, p["webSocketDebuggerUrl"], PICK_GAME))
                     if picked:
+                        arrival = _Arrival(await _picked_url(p["webSocketDebuggerUrl"]))
                         LOG.info("play: picked @HOST (game mode, no Big Picture)")
+                    # Never Big Picture here: the picker may still be listing hosts; try again.
                     else:
-                        picked = bool(await asyncio.to_thread(_eval, p["webSocketDebuggerUrl"], PICK % "true"))
-                        if picked:
-                            LOG.info("play: picked @HOST Big Picture (picker has no game entry)")
+                        now = time.monotonic()
+                        looking_at = looking_at or now
+                        if now - looking_at > 6 and not looking_shown:
+                            looking_shown = True
+                            await asyncio.to_thread(_eval, p["webSocketDebuggerUrl"], SETTEXT % (json.dumps("Looking for @HOST..."), -1))
+                        # It scans every 6 s: three misses mean nobody answers (a PC that just booted gets longer).
+                        if now - looking_at > (150 if woke else 24):
+                            why = "@HOST is on, but TailRemote isn't answering there."
+                            break
                 except Exception as e:
                     LOG.info("play: pick %s", e)
+            elif p and arrival:
+                await arrival.check(p, None, {})
             await asyncio.sleep(0.4)
         if why == "busy":
             return {"ok": False, "why": "busy", "running": busy_app}
@@ -973,11 +1203,11 @@ class Plugin:
         if why == "game running":
             await asyncio.sleep(5)
         try:
-            gain = float(art.get("gain") or 1)
+            gain = float(art.get("gain", 150))
         except Exception:
-            gain = 1.0
+            gain = 150
         r = await self.set_gain(gain)
-        if not str(r).startswith("host gain"):
+        if not str(r).startswith("volume "):
             await self._uncover()
         LOG.info("play: app %s done: %s", appid, why)
         if launched and not _host_cfg().get("no_deckpad"):
@@ -1114,6 +1344,7 @@ class Plugin:
                 await asyncio.to_thread(_eval, ws, STEAMUI)
             if overlay and not await asyncio.to_thread(_eval, ws, "!!document.getElementById('tr-perf')"):
                 await asyncio.to_thread(_eval, ws, OVERLAY % "true")
+            await asyncio.to_thread(_apply_volume, ws, self._volume)
             return True
         except Exception as e:
             LOG.info("skin: %s", e)
@@ -1129,20 +1360,33 @@ class Plugin:
         except Exception as e:
             return {"error": str(e)}
 
-    async def set_gain(self, gain):
+    async def set_gain(self, volume):
+        """The stream's volume in percent of this Deck's normal level (the PC sends its own level)."""
         try:
-            gain = max(1.0, min(6.0, float(gain)))
+            self._volume = max(0, min(300, int(float(volume))))
         except Exception:
-            return "bad gain"
+            return "bad volume"
         v = _find(await asyncio.to_thread(_pages), True)
         if not v:
             return "not streaming"
-        try:
-            r = await asyncio.to_thread(_eval, v["webSocketDebuggerUrl"], GAIN % gain)
-        except Exception as e:
-            r = f"error {e}"
-        LOG.info("volume: %s", r)
-        return str(r)
+        n = await asyncio.to_thread(_apply_volume, v["webSocketDebuggerUrl"], self._volume)
+        r = f"volume {self._volume}% on {n} audio stream(s)"
+        LOG.info(r)
+        return r
+
+    async def stream_limits(self, value=None):
+        """Read (no value) or change the stream limits: fps, mbps, height; 0 = Automatic.
+        Bandwidth changes a running stream at once, the others count from the next one."""
+        if isinstance(value, dict):
+            _save_host_cfg(stream={**_limits(), **{k: value[k] for k in ("fps", "mbps", "height") if k in value}})
+            v = _find(await asyncio.to_thread(_pages), True)
+            if v:
+                try:
+                    await asyncio.to_thread(_eval, v["webSocketDebuggerUrl"], "window.trPanel?.setStreamSettings ? (trPanel.setStreamSettings(%s), true) : false" % json.dumps(_limits()))
+                except Exception as e:
+                    LOG.info("stream limits: %s", e)
+            LOG.info("stream limits: %s", _limits())
+        return _limits()
 
     async def _uncover(self, quiet=False):
         for t in [_find(await asyncio.to_thread(_pages), True), _find(await asyncio.to_thread(_pages), False)]:
@@ -1243,15 +1487,25 @@ class Plugin:
         return await asyncio.to_thread(get)
 
     async def command(self, cmd):
-        if cmd not in ("exit", "guide", "closeGame"):
+        if cmd not in ("exit", "guide", "closeGame", "closeHost", "leave"):
             return False
         v = _find(await asyncio.to_thread(_pages), True)
         if not v:
             return False
-        if cmd in ("exit", "closeGame"):
+        if cmd in ("exit", "closeGame", "leave"):  # closeHost: the stream goes on, with its controller
             await asyncio.to_thread(DECKPAD.end, v["webSocketDebuggerUrl"])
+        if cmd == "exit":
+            # Leave the PC's game running (reconnect), and give Chrome back its normal level:
+            # PipeWire remembers it for the next time.
+            await asyncio.to_thread(_stream_volume, 100)
+            await asyncio.to_thread(_eval, v["webSocketDebuggerUrl"], "window.__trKeep=1")
+        if cmd == "leave":
+            # Exit game on a desktop or Big Picture stream: the viewer's own Exit, so the PC is told
+            # (and closes Big Picture) instead of finding the viewer gone.
+            await asyncio.to_thread(_stream_volume, 100)
+            cmd = "exit"
         try:
-            ok = bool(await asyncio.to_thread(_eval, v["webSocketDebuggerUrl"], f"window.trPanel ? (trPanel.{cmd}(), true) : false"))
+            ok = bool(await asyncio.to_thread(_eval, v["webSocketDebuggerUrl"], "window.trPanel ? (trPanel.closeGame(true), true) : false" if cmd == "closeHost" else f"window.trPanel ? (trPanel.{cmd}(), true) : false"))
             LOG.info("command %s: %s", cmd, ok)
             return ok
         except Exception as e:

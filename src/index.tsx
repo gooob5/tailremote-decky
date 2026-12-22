@@ -1,4 +1,4 @@
-import { ButtonItem, ConfirmModal, DialogBody, DialogButton, DialogHeader, Focusable, ModalRoot, Field, Navigation, PanelSection, PanelSectionRow, SliderField, TextField, ToggleField, findSP, showModal, staticClasses } from "@decky/ui";
+import { ButtonItem, ConfirmModal, DialogBody, DialogButton, DialogHeader, DropdownItem, Focusable, ModalRoot, Field, Navigation, PanelSection, PanelSectionRow, SliderField, TextField, ToggleField, findSP, showModal, staticClasses } from "@decky/ui";
 import { callable, definePlugin, toaster } from "@decky/api";
 import { fill, host, hostTarget, installRemotePlay, onlyOnHost, readLib, setHostSettings, setStreaming, streamsFromHost, target, testPicks } from "./remoteplay";
 import { useEffect, useState } from "react";
@@ -23,7 +23,7 @@ const findShortcut = (): number => {
 const gameId = () => String((BigInt(SHORTCUT) << 32n) | 0x02000000n);
 const DRESS = "tailremote.dressed";
 
-type Status = { page: "none" | "picker" | "viewer"; connected: boolean; steam: boolean; gameRunning?: boolean };
+type Status = { page: "none" | "picker" | "viewer"; connected: boolean; steam: boolean; gameRunning?: boolean; app?: string };
 type Art = { hero: string; logo: string; capsule: string; header: string; name: string; gain?: number; force?: boolean; shortcut?: boolean; target?: string; host?: string };
 type Stats = { res?: string; fps?: number; mbps?: number; loss?: number; rtt?: number; decode?: number; buffer?: number; codec?: string; dropped?: number } | null;
 const getStatus = callable<[], Status>("status");
@@ -46,12 +46,14 @@ const artDone = callable<[], void>("art_done");
 const saveIcon = callable<[string, string], string>("save_icon");
 const logRemote = callable<[string], void>("log");
 const setGain = callable<[number], string>("set_gain");
+type Limits = { fps: number; mbps: number; height: number };
+const streamLimits = callable<[Partial<Limits> | null], Limits>("stream_limits");
 const promptGet = callable<[], any>("prompt_get");
 const promptState = callable<[string, string, string], boolean>("prompt_state");
 const promptAnswer = callable<[string, string, string], boolean>("prompt_answer");
 const clearViewer = callable<[], boolean>("clear_viewer");
-const GAIN = "tailremote.gain";
-const gain = () => Number(localStorage.getItem(GAIN) || "3") || 3;
+const VOL = "tailremote.volume";
+const gain = () => Number(localStorage.getItem(VOL) ?? 150);
 const log = (m: string) => {
   console.log("[TailRemote]", m);
   logRemote(m).catch(() => {});
@@ -80,15 +82,26 @@ const resumeShortcut = () => {
   }
 };
 
+// An open stream makes way for another one: disconnected (its game stays), then TailRemote quits
+// and is started afresh. Its own watcher goes first, or it would quit the new stream too.
+async function endStream() {
+  clearInterval(watching);
+  await command("exit");
+  await sleep(500);
+  quitShortcut();
+  for (let i = 0; i < 40 && (shortcutRunning() === true || (await getStatus().catch(() => null))?.page !== "none"); i++) await sleep(300);
+  await sleep(1500); // the art goes back to TailRemote's own before the next game's
+}
+
 async function connect(bigPicture: boolean) {
   const st = await getStatus();
+  if (st.page === "viewer") {
+    await endStream();
+    st.page = "none";
+  }
   if (st.page === "none" && (await clearViewer().catch(() => false))) await sleep(3500);
   if (st.page === "none") runShortcut();
-  else if (st.page === "viewer") {
-    await command("exit");
-    await sleep(2500);
-  }
-  if (!(await pick(bigPicture))) say(`Couldn't open ${host()} from the picker`);
+  if (!(await pick(bigPicture))) say(`TailRemote isn't answering on ${host()}`);
 }
 
 // ---------- game art, so Steam's launch screen and menu show the game ----------
@@ -333,7 +346,7 @@ const shortcutRunning = () => {
 // the PC's Steam stops a launch for a EULA or a launch option: the host sends the details,
 // the Deck shows Steam's own streaming dialog (streamingStore, as Remote Play does), and the
 // answer Steam's dialog would send to the streaming host is caught and sent to the PC instead.
-const TR_VERSION = "1.11.6";
+const TR_VERSION = "1.14.10";
 const SWRAP = ["AcceptStreamingEULA", "StreamingSetLaunchOption", "StreamingContinueStreamGame", "CancelStreamGame", "StreamingCancelStreamGame", "StreamingSetCloudConflictResolution"];
 // the PC's cloud-save times from Steam's action details: any number field named like local/remote time.
 function cloudTimes(d: any): { local: number; remote: number } | null {
@@ -546,6 +559,15 @@ async function play(appid: string) {
     log(`play: ${appid} "${name}" requested`);
     const st = await getStatus();
     log(`play: TailRemote state ${st.page}`);
+    if (st.page === "viewer") {
+      if (st.connected && st.gameRunning && String(st.app || "") === String(appid) && shortcutRunning() === true) {
+        log(`play: ${appid} is already streaming, back to it`);
+        resumeShortcut();
+        return;
+      }
+      await endStream();
+      st.page = "none";
+    }
     if (st.page === "none" && (await clearViewer().catch(() => false))) await sleep(3500);
     const art = await gatherArt(appid, name);
     art.shortcut = ov?.app_type === 1073741824;
@@ -553,10 +575,6 @@ async function play(appid: string) {
     art.host = host();
     if (art.target) log(`play: ${appid} is @HOST's non-Steam game ${art.target}`);
     if (st.page === "none") await dress(appid, art, ov?.icon_hash || "", ov);
-    if (st.page === "viewer") {
-      await command("exit");
-      await sleep(2500);
-    }
     if (st.page === "none") {
       await sleep(400); // let Steam pick up the art before its launch screen
       runShortcut();
@@ -607,13 +625,20 @@ async function play(appid: string) {
     }
     clearInterval(watching);
     let streamed = false;
+    let missed = 0;
     const runningAt = Date.now();
     watching = setInterval(async () => {
       const s = await getStatus().catch(() => null);
       if (!s) return;
       if (s.page === "viewer") {
         streamed = true;
+        missed = 0;
         keepSkin(perfOn()).catch(() => {});
+      }
+      // No answer from the stream's browser isn't its end (the Deck woke up, or is very busy):
+      // while Steam still runs it, wait for it, up to a minute.
+      else if (streamed && s.page === "none" && shortcutRunning() === true && ++missed < 20) {
+        if (missed === 1) log("play: the stream's browser doesn't answer, waiting for it");
       }
       else if (streamed) {
         clearInterval(watching);
@@ -647,10 +672,11 @@ function installHooks(): () => void {
   a.TerminateApp = function (gid: any, ...rest: any[]) {
     try {
       const id = String(gid);
-      if ((id === gameId() || id === String(SHORTCUT)) && localStorage.getItem(DRESS)) {
+      if (id === gameId() || id === String(SHORTCUT)) {
+        const game = !!localStorage.getItem(DRESS);
         userExitAt = Date.now();
-        log("hooks: Exit game pressed, closing the game on @HOST");
-        command("closeGame")
+        log(`hooks: Exit game pressed, ${game ? "closing the game on" : "leaving"} @HOST`);
+        command(game ? "closeGame" : "leave")
           .catch(() => false)
           .then((ok) => log(`hooks: @HOST close ${ok ? "sent" : "not sent"}`))
           .finally(() => setTimeout(() => term.call(this, gid, ...rest), 1200));
@@ -714,6 +740,40 @@ function HostSettings() {
   );
 }
 
+const auto = (unit: string, ...n: number[]) => [{ data: 0, label: "Automatic" }, ...n.map((d) => ({ data: d, label: `${d}${unit}` }))];
+const FPS = auto(" FPS", 60, 30);
+const BANDWIDTH = auto(" Mb/s", 50, 30, 20, 15, 10, 5, 3);
+const RESOLUTION = [{ data: 0, label: "Automatic" }, ...[["2560x1440", 1440], ["1920x1080", 1080], ["1280x800", 800], ["1280x720", 720], ["960x540", 540], ["640x360", 360]].map(([label, data]) => ({ data: data as number, label: label as string }))];
+
+function StreamLimits() {
+  const [v, setV] = useState<Limits | null>(null);
+  useEffect(() => {
+    streamLimits(null).then(setV).catch(() => {});
+  }, []);
+  if (!v) return null;
+  const row = (key: keyof Limits, label: string, options: { data: number; label: string }[], description?: string) => (
+    <PanelSectionRow>
+      <DropdownItem
+        label={label}
+        description={description}
+        rgOptions={options}
+        selectedOption={v[key]}
+        onChange={(o: any) => {
+          setV({ ...v, [key]: o.data });
+          streamLimits({ [key]: o.data }).then(setV).catch(() => say("Couldn't save the stream setting"));
+        }}
+      />
+    </PanelSectionRow>
+  );
+  return (
+    <PanelSection title="Stream quality">
+      {row("fps", "Frame rate limit", FPS)}
+      {row("mbps", "Bandwidth limit", BANDWIDTH)}
+      {row("height", "Resolution limit", RESOLUTION, "Frame rate and resolution change with the next stream")}
+    </PanelSection>
+  );
+}
+
 function Content() {
   const [st, setSt] = useState<Status>({ page: "none", connected: false, steam: false });
   useEffect(() => {
@@ -759,21 +819,21 @@ function Content() {
       <PanelSection title="Stream volume">
         <PanelSectionRow>
           <SliderField
-            label="Boost"
-            description={g <= 1 ? `Off: ${host()}'s own level` : `${g}x ${host()}'s level`}
+            label="Volume"
             value={g}
-            min={1}
-            max={6}
-            step={0.5}
+            min={0}
+            max={300}
+            step={10}
             showValue
             onChange={(v: number) => {
               setG(v);
-              localStorage.setItem(GAIN, String(v));
-              setGain(v).then((r) => log(`volume: boost ${v}: ${r}`)).catch(() => {});
+              localStorage.setItem(VOL, String(v));
+              setGain(v).then((r) => log(`volume: ${r}`)).catch(() => {});
             }}
           />
         </PanelSectionRow>
       </PanelSection>
+      <StreamLimits />
       {st.page === "viewer" && (
         <PanelSection title="Stream">
           {st.steam && (
@@ -783,7 +843,7 @@ function Content() {
           )}
           {st.steam && (
             <PanelSectionRow>
-              <ButtonItem layout="below" onClick={run("closeGame", `Asked ${host()} to close the game`)}>Close {host()} game</ButtonItem>
+              <ButtonItem layout="below" onClick={run("closeHost", `Asked ${host()} to close the game`)}>Close {host()} game</ButtonItem>
             </PanelSectionRow>
           )}
           <PanelSectionRow>

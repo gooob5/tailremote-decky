@@ -12,7 +12,6 @@ import { findSP } from "@decky/ui";
 type Log = (msg: string) => void;
 const SHORTCUT_TYPE = 1073741824;
 const LIB = "tailremote.hostLib"; // the PC's library, remembered while the PC is on
-const PICK = "tailremote.pick"; // per game: the target picked in Steam's menu ("0" = this Deck)
 
 type Lib = { at?: number; client?: string; name?: string; ids?: Record<string, 1>; sc?: Record<string, string> };
 export const readLib = (): Lib => {
@@ -22,18 +21,13 @@ export const readLib = (): Lib => {
     return {};
   }
 };
-const picks = (): Record<string, string> => {
-  try {
-    return JSON.parse(localStorage.getItem(PICK) || "{}") || {};
-  } catch {
-    return {};
-  }
-};
+// A pick lasts until that stream ends: Play or Install on this Deck is always the default again.
+const chosen: Record<string, string> = {};
+const picks = (): Record<string, string> => chosen;
 const savePick = (appid: string, client: string) => {
-  const p = picks();
-  p[appid] = client;
-  localStorage.setItem(PICK, JSON.stringify(p));
+  chosen[appid] = client;
 };
+let setting = false; // our own SetStreamingClientForApp calls
 // Choices made by automated tests: memory only, never saved.
 export const testPicks: Record<string, string> = {};
 
@@ -91,11 +85,13 @@ export const onlyOnHost = (appid: string): boolean => {
 };
 // Where Play goes: the PC's client id or "0" (this Deck). A pick in Steam's menu wins; otherwise
 // the PC for games only the PC has (Remote Play's default), this Deck for everything else.
+// The PC can be picked before it has the game, when Steam lists it: the button is then Steam's own
+// Install, and Steam installs on the PC and shows the progress.
 export const target = (appid: string): string => {
   const id = String(appid);
   const p = testPicks[id] ?? picks()[id];
-  if (p !== undefined) return p === "0" || !onHost(id) ? "0" : hostId() || p;
-  return onlyOnHost(id) ? hostId() || "0" : "0";
+  if (p !== undefined) return p === "0" || !(onHost(id) || remote(ov(id)).length) ? "0" : hostId() || p;
+  return "0"; // a PC-only game gets Steam's own Install; streaming is the second choice
 };
 export const streamsFromHost = (appid: string) => target(appid) !== "0";
 export const isHost = (client: any) => !!client && String(client) !== "0" && (String(client) === hostId() || !hostId());
@@ -160,7 +156,10 @@ let streaming = false;
 let streamEndedAt = 0;
 export const setStreaming = (on: boolean) => {
   streaming = on;
-  if (!on) streamEndedAt = Date.now();
+  if (!on) {
+    streamEndedAt = Date.now();
+    for (const id of Object.keys(chosen)) delete chosen[id];
+  }
 };
 function settle(o: any): boolean {
   if (streaming || Date.now() - streamEndedAt < 20000) return false;
@@ -199,11 +198,20 @@ function dress(appid: string): boolean {
   // Which target Steam shows: ours for the PC entries we added; for Steam's own the PC entry, only a
   // pick made in the menu, or the PC for a game only the PC has (Steam's own choice is kept otherwise).
   const rc = remote(o)[0]?.clientid;
-  const picked = (testPicks[appid] ?? picks()[appid]) !== undefined;
   let sel = String(o.selected_clientid ?? "0");
   if (want) sel = target(appid) !== "0" ? client : "0";
-  else if (rc !== undefined && (picked || (sel === "0" && onlyOnHost(appid)))) sel = target(appid) !== "0" ? String(rc) : "0";
+  else if (rc !== undefined) sel = target(appid) !== "0" ? String(rc) : "0";
   if (String(o.selected_clientid ?? "0") !== sel) {
+    // Steam keeps its own copy of the choice, and Play would still stream: set that back too.
+    if (sel === "0") {
+      try {
+        setting = true;
+        (window as any).SteamClient?.Apps?.SetStreamingClientForApp?.(Number(appid), "0");
+      } catch {
+      } finally {
+        setting = false;
+      }
+    }
     o.selected_clientid = sel;
     changed = true;
   }
@@ -214,7 +222,6 @@ export type RemotePlay = { refresh: () => void; dispose: () => void; diag: () =>
 export function installRemotePlay(play: (appid: string) => void, log: Log): RemotePlay {
   const A = (window as any).SteamClient?.Apps;
   const undo: (() => void)[] = [];
-  let setting = false; // our own SetStreamingClientForApp calls
 
   // Steam's own stream call: to the PC, TailRemote streams instead.
   if (typeof A?.StreamGame === "function") {
@@ -279,6 +286,8 @@ export function installRemotePlay(play: (appid: string) => void, log: Log): Remo
   guardCall(A, "RunGame", (a) => String(norm(a[0])));
   const ins = (window as any).SteamClient?.Installs;
   guardCall(ins, "OpenInstallWizard", (a) => {
+    // Install on another PC (Steam names it in the second argument): Steam's own job.
+    if (String(a[1] ?? "0") !== "0") return "";
     const l = Array.isArray(a[0]) ? a[0] : [a[0]];
     return l.length === 1 ? String(norm(l[0])) : "";
   });

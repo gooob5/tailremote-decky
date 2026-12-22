@@ -17,7 +17,7 @@ trap 'log "exit trap (chrome rc=${CHRC:-?})"; kill $SRV $HOOK 2>/dev/null; rm -f
 for i in $(seq 1 50); do curl -s -o /dev/null "http://127.0.0.1:$PORT/" && break; sleep 0.1; done
 python3 -I "$DIR/backhook.py" "$DBG" "http://127.0.0.1:$PORT/" & HOOK=$!
 /usr/bin/flatpak run --branch=stable --arch=x86_64 com.google.Chrome \
-  --user-data-dir="$PROFILE" --remote-debugging-port="$DBG" --remote-debugging-address=127.0.0.1 --kiosk --start-fullscreen \
+  --user-data-dir="$PROFILE" --remote-debugging-port="$DBG" --remote-debugging-address=127.0.0.1 --kiosk --start-fullscreen --auto-accept-camera-and-microphone-capture \
   --no-first-run --no-default-browser-check \
   --hide-crash-restore-bubble --disable-session-crashed-bubble \
   --autoplay-policy=no-user-gesture-required --enable-features=VaapiVideoDecoder \
