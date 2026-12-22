@@ -1,4 +1,4 @@
-import asyncio, base64, collections, fcntl, glob, json, os, shutil, socket, struct, subprocess, time, urllib.request
+import asyncio, base64, collections, fcntl, glob, json, os, shutil, socket, struct, subprocess, threading, time, urllib.request
 import re
 import decky
 import logging, logging.handlers
@@ -34,7 +34,7 @@ class _RecLog(logging.Handler):
     """The latest log lines, waiting to go into HCPC's recording of the stream."""
     def __init__(self):
         super().__init__()
-        self.lines = collections.deque(maxlen=400)
+        self.lines = collections.deque(maxlen=900)
 
     def emit(self, record):
         try:
@@ -45,6 +45,60 @@ class _RecLog(logging.Handler):
 
 REC_LOG = _RecLog()
 LOG.addHandler(REC_LOG)
+
+
+class _DeckJournal:
+    """The Deck's own system warnings and network messages while a stream runs, for the recording. The Deck keeps
+    them for about an hour only."""
+    NET = ["_SYSTEMD_UNIT=%s.service" % u for u in ("NetworkManager", "wpa_supplicant", "iwd", "tailscaled")]
+    LINE = re.compile(r"(\d+\.\d+) \S+ (.+?)(?:\[\d+\])?: (.*)")
+    KERNEL = re.compile(r"wlan|wlo|wlp|rtw|ath1|cfg80211|mac80211|nvme|mmc|amdgpu|thrott|usb .*(disconnect|error)|hid|oom|hung|error|fail", re.I)
+    TAIL = re.compile(r"linkchange|link change|rebind|derp-\d+.*(clos|connect|err)|no recent|timed? ?out|offline|unreachable|error", re.I)
+    QUIET = re.compile(r"input-remapper|pam_systemd|Existing logind session|SEND_OBJECT_MESSAGE|Microsoft X-Box 360 pad", re.I)
+
+    def __init__(self):
+        self.procs, self.last = [], {}
+
+    def start(self):
+        self.stop()
+        env = {k: v for k, v in os.environ.items() if k != "LD_LIBRARY_PATH"}
+        base = ["journalctl", "-f", "-q", "-o", "short-unix", "--since", "@%d" % (time.time() - 180)]
+        for args in (["-p", "warning"], [x for u in self.NET for x in (u, "+")] + ["_TRANSPORT=kernel"]):
+            try:
+                p = subprocess.Popen(base + args, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, env=env, text=True, errors="replace")
+            except OSError as e:
+                LOG.info("journal: %s", e)
+                return
+            self.procs.append(p)
+            threading.Thread(target=self._read, args=(p, args[0] != "-p"), daemon=True).start()
+
+    def _read(self, p, net):
+        for l in p.stdout:
+            m = self.LINE.match(l)
+            if not m or self.QUIET.search(l):
+                continue
+            who, text = m[2], m[3]
+            if net and (who == "kernel" and not self.KERNEL.search(text) or who == "tailscaled" and not self.TAIL.search(text)):
+                continue
+            key, t = (who, re.sub(r"\d+", "#", text)[:80]), float(m[1])
+            if 0 <= t - self.last.get(key, 0) < 5:
+                continue  # the same again: once in 5 s is enough
+            self.last[key] = t
+            if len(self.last) > 500:
+                self.last.clear()
+            REC_LOG.lines.append((int(t * 1000), ("[sys]%s: %s" % (who, text))[:400]))
+
+    def stop(self):
+        for p in self.procs:
+            try:
+                p.terminate()
+                p.wait(2)
+            except Exception:
+                pass
+        self.procs, self.last = [], {}
+
+
+DECK_JOURNAL = _DeckJournal()
 
 
 def _first(pattern):
@@ -1611,6 +1665,8 @@ class Plugin:
             await asyncio.sleep(2)
             try:
                 if not DECKPAD.running():
+                    if streaming:
+                        await asyncio.to_thread(DECK_JOURNAL.stop)
                     streaming = False
                     continue
                 if not streaming:
@@ -1621,6 +1677,8 @@ class Plugin:
                     old = (time.time() - 180) * 1000  # the launch, not the session before
                     while REC_LOG.lines and REC_LOG.lines[0][0] < old:
                         REC_LOG.lines.popleft()
+                    if want is not False:
+                        await asyncio.to_thread(DECK_JOURNAL.start)
                 lines = list(REC_LOG.lines)[:100]
                 deck = await asyncio.to_thread(_sensors)
                 if await self._rec_eval("window.trRec ? trRec.push(%s) : false" % json.dumps({"k": "deck", "deck": deck, "log": lines})):
@@ -1639,6 +1697,7 @@ class Plugin:
         t = getattr(self, "_rec_task", None)
         if t:
             t.cancel()
+        DECK_JOURNAL.stop()
 
     async def clear_viewer(self):
         pat = '--user-data-dir=[^ ]*tailremote-profile'
