@@ -29,7 +29,7 @@ RAWB = {"R2": (8, 0), "L2": (8, 1), "R1": (8, 2), "L1": (8, 3), "Y": (8, 4), "B"
         "L5": (9, 7), "R5": (10, 0), "LPadClick": (10, 1), "RPadClick": (10, 2), "LPadTouch": (10, 3),
         "RPadTouch": (10, 4), "L3": (10, 6), "R3": (11, 2), "L4": (13, 1), "R4": (13, 2), "QAM": (14, 2)}
 AXES = {"LS": (48, 50), "RS": (52, 54), "LPad": (16, 18), "RPad": (20, 22)}
-HARMLESS = re.compile(r"haptic report|frame limit|install state|rec: |profile: .*(applied|restored|no settings)|error -19|adbusers", re.I)
+HARMLESS = re.compile(r"haptic report|frame limit|recording ended|controllers: (dis)?connected|install state|rec: |profile: .*(applied|restored|no settings)|error -19|adbusers", re.I)
 BADLOG = re.compile(r"\b(error|errors|failed|failure|fail|timed? ?out|refused|fallback|can't|cannot|never|crash|segfault|"
                     r"Xid|oom|out of memory|killed process|not responding|reset|gone|lost|reconnecting|deauth\w*|disconnect\w*|beacon|dumped core)\b", re.I)
 WIFI = re.compile(r"(deauth|disconnect|beacon|carrier|link (is )?(down|lost)|connection.{0,20}(lost|failed)|firmware|rtw_?88|wlo\d.*(fail|error|timed))", re.I)
@@ -419,9 +419,10 @@ def analyse(R, T, pictures=None):
     if any("relay" in str(x.get("path")) and "direct" not in str(x.get("path")) for x in play):
         add(0, 0, 2, "network", "went through a Tailscale relay instead of directly")
     # --- the Deck's screen
-    for a, b, r in spans(lambda x: x.get("sent") is None and x.get("recv") is not None and x.get("visible") and x["recv"] < 45 and R.playing(x["s"])):
-        if b - a >= 1:
-            add(a, b + 1, 2, "stream", "only %d pictures a second reached the Deck" % min(x["recv"] for x in r))
+    if not len(R.vid):  # single seconds of the Deck's counter swing by 10
+        near = lambda s: [x["recv"] for x in T[max(0, s - 2):s + 3] if x.get("recv") is not None and x.get("visible")]
+        for a, b, r in spans(lambda x: R.playing(x["s"]) and len(near(x["s"])) == 5 and sum(near(x["s"])) < 45 * 5):
+            add(a, b + 1, 2, "stream", "only %d pictures a second reached the Deck" % min(sum(near(x["s"])) / 5 for x in r))
     for a, b, r in spans(lambda x: x.get("shown") is not None and x.get("visible") and (x.get("show_gap") or 0) > 70 and (x.get("sent") or 0) >= 54):
         add(a, b + 1, 3 if max(x["show_gap"] for x in r) > 250 else 2, "Deck picture", "picture stood still for %d ms on the Deck though the PC sent enough (%d dropped)" % (max(x["show_gap"] for x in r), sum(x.get("drop") or 0 for x in r)))
     for a, b, r in spans(lambda x: x.get("shown") is not None and x.get("visible") and x["shown"] < 54 and (x.get("sent") or 0) >= 57 and (x.get("show_gap") or 0) <= 70):
@@ -463,7 +464,7 @@ def analyse(R, T, pictures=None):
     if size:
         big = max({s for _, s in size}, key=[s for _, s in size].count)
         if big != "%dx%d" % WANT:
-            add(size[0][0], size[0][0], 1 if R.joined or R.kind == "bigpicture" else 2, "picture size", "streamed at %s, the Deck's screen is %dx%d%s" % (big, *WANT, " (game was started on the PC)" if R.joined else ""))
+            add(size[0][0], size[0][0], 1 if R.joined or R.kind == "bigpicture" or not len(R.vid) else 2, "picture size", "streamed at %s, the Deck's screen is %dx%d%s" % (big, *WANT, " (game was started on the PC)" if R.joined else ""))
     for a, b, r in spans(lambda x: (x.get("gpu_c") or 0) >= 83 or (x.get("cpu_c") or 0) >= 90):
         add(a, b + 1, 2, "heat", "PC: graphics %s C, CPU %s C" % (max(x.get("gpu_c") or 0 for x in r), max(x.get("cpu_c") or 0 for x in r)))
     for a, b, r in spans(lambda x: (x.get("d_cpu_c") or 0) >= 92 or (x.get("d_gpu_c") or 0) >= 92):

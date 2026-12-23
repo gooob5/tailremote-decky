@@ -1304,6 +1304,13 @@ const Icon = () => (
 
 export default definePlugin(() => {
   log(`plugin: loading ${TR_VERSION}`);
+  // Decky keeps an open panel on the version before an update until someone steps back out of it.
+  setTimeout(() => {
+    try {
+      const d = (window as any).DeckyPluginLoader?.deckyState;
+      if (d?._activePlugin?.name === "TailRemote") d.setActivePlugin("TailRemote");
+    } catch { /* another Decky: the old panel stays until then */ }
+  }, 1500);
   const guard = <T,>(name: string, fn: () => T, fallback: T): T => {
     try {
       return fn();

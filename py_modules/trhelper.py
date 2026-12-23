@@ -364,7 +364,8 @@ const boost=g=>{const b=window.__trb,ms=v.srcObject,a=ms&&ms.getAudioTracks()[0]
   l.threshold.value=-3;l.knee.value=0;l.ratio.value=20;l.attack.value=.002;l.release.value=.1;
   c.createMediaStreamSource(new MediaStream([a])).connect(n).connect(l).connect(c.destination);window.__trb={c,n,a};
   c.onstatechange=()=>{if(window.__trb&&window.__trb.c===c)v.volume=c.state==='running'?0:1};c.resume().catch(()=>{})}catch(e){window.__trb=null}
- if(window.__trb)window.__trb.n.gain.value=Math.min(4,g);v.volume=window.__trb&&window.__trb.c.state==='running'?0:1;return 1};
+ if(window.__trb)window.__trb.n.gain.value=Math.min(4,g)/1.2175; // the limiter itself makes everything 1.2175 times louder
+ v.volume=window.__trb&&window.__trb.c.state==='running'?0:1;return 1};
 // Steam's shaders can take minutes; the game also runs without them.
 const skip=on=>{let b=$('tr-skip');if(!on){b&&b.remove();return}if(b){document.body.appendChild(b);return}
  b=document.createElement('button');b.id='tr-skip';b.textContent='Skip';b.style.cssText='position:fixed;left:50%%;bottom:7vh;transform:translateX(-50%%);z-index:2147483647;background:rgba(255,255,255,.16);color:#fff;border:0;border-radius:3px;font:500 20px Motiva Sans,Arial,sans-serif;padding:12px 44px';
