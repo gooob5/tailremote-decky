@@ -61,11 +61,12 @@ def mdns_parse(b):
     return found
 
 def private_ip(s):
+    """An address on a home network, or a Tailscale one: the code never goes out over the open internet."""
     m = re.fullmatch(r"(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})", str(s))
     if not m or any(int(x) > 255 for x in m.groups()):
         return False
     a, b = int(m[1]), int(m[2])
-    return a == 10 or a == 192 and b == 168 or a == 172 and 16 <= b < 32 or a == 169 and b == 254
+    return a == 10 or a == 192 and b == 168 or a == 172 and 16 <= b < 32 or a == 169 and b == 254 or a == 100 and 64 <= b < 128
 
 def discover(wait=1.5):
     """PCs that offer Direct Network here: [{name, os, ip, port}]."""

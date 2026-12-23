@@ -287,7 +287,7 @@ class Parts(unittest.TestCase):
             self.assertEqual(T.clean_code(bad)[0], "", bad)
 
     def test_private(self):
-        for ip, ok in (("192.168.1.2", 1), ("10.1.1.1", 1), ("172.16.0.1", 1), ("172.32.0.1", 0), ("8.8.8.8", 0), ("192.168.1.300", 0), ("evil.example", 0), ("127.0.0.1", 0)):
+        for ip, ok in (("192.168.1.2", 1), ("10.1.1.1", 1), ("172.16.0.1", 1), ("172.32.0.1", 0), ("100.101.1.2", 1), ("100.128.0.1", 0), ("100.63.0.1", 0), ("8.8.8.8", 0), ("192.168.1.300", 0), ("evil.example", 0), ("127.0.0.1", 0)):
             self.assertEqual(T.private_ip(ip), bool(ok), ip)
 
     def test_mdns(self):

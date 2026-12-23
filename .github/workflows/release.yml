@@ -126,8 +126,10 @@ jobs:
           TR_REAL: '1'
         shell: bash
         run: |
-          go test -count=1 -v -run TestRealPads ./... 2>&1 | tee t.txt
-          [ "${PIPESTATUS[0]}" = 0 ] || { echo "::error::$(tail -30 t.txt | sed ':a;N;$!ba;s/\r//g;s/\n/%0A/g')"; exit 1; }
+          if ! go test -count=1 -v -run TestRealPads ./... 2>&1 | tee t.txt; then
+            echo "::error::$(tail -30 t.txt | tr -d '\r' | sed ':a;N;$!ba;s/\n/%0A/g')"
+            exit 1
+          fi
       - name: Remove it
         shell: powershell
         run: |
