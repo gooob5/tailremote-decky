@@ -309,7 +309,18 @@ func (s *steam) recall() {
 
 // While the Deck looks at a game, the game needn't draw more frames than are sent.
 func (s *steam) limit(app string, gen int) {
-	defer s.os.frames(0, "")
+	s.mu.Lock()
+	s.limiter++
+	mine := s.limiter
+	s.mu.Unlock()
+	defer func() { // a newer launch keeps the limit it has just set
+		s.mu.Lock()
+		last := s.limiter == mine
+		s.mu.Unlock()
+		if last {
+			s.os.frames(0, "")
+		}
+	}()
 	seen := false
 	for ; s.current(gen); time.Sleep(s.poll) {
 		if sameApp(s.os.game(), app) {

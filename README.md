@@ -98,7 +98,7 @@ All optional, and off until you turn them on.
 
 **Steam's questions on the Deck.** Launch options, licence agreements and cloud conflicts are asked and answered on the Deck, instead of showing the PC's screen. This needs Steam's debugging port on the PC, the one Decky Loader uses on the Deck: create an empty file named `.cef-enable-remote-debugging` in the PC's Steam folder (on Linux `~/.steam/steam/`) and restart Steam. Any program running on the PC can then control Steam.
 
-**Game settings for the Deck** (Linux PCs). Some games can start with other settings when the Deck starts them, such as size and frame rate, and get the PC's own back when they end. What you change in the game while streaming is kept for the next stream. After the helper has run once:
+**Game settings for the Deck** (Linux PCs). Some games can start with other settings when the Deck starts them, such as quality and frame rate, and get the PC's own back when they end. The picture size, window mode and upscaling stay as they are on the PC, because the whole screen is streamed. What you change in the game while streaming is kept for the next stream. After the helper has run once:
 
 ```sh
 mkdir -p ~/.config/tailremote && touch ~/.config/tailremote/profiles-on

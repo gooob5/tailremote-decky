@@ -3,7 +3,8 @@
 
   trprofile.py list                 games with Deck settings, and whether they are in use now
   trprofile.py show APPID           what is changed, with this PC's values
-  trprofile.py apply APPID          put the Deck settings in (the host does this before it starts a game)
+  trprofile.py apply APPID [screen] put the Deck settings in (the host does this before it starts a game);
+                                    screen: the whole screen is streamed, so size, window and upscaling stay as they are
   trprofile.py watch APPID          wait for the game to end, then restore (started by the host)
   trprofile.py restore [APPID]      put this PC's settings back now (every game that isn't running)
   trprofile.py forget APPID         drop what was changed in the game while streaming
@@ -18,6 +19,7 @@ CONF = os.path.expanduser("~/.config/tailremote")
 STATE = os.path.expanduser("~/.local/state/tailremote/profiles")
 OWN = CONF + "/profiles"
 ON = CONF + "/profiles-on"
+PICTURE = re.compile(r"resolution|screenmanager|fullscreen|screenmode|borderless|windowed|\|Res[XY]$|^video\.mode|antialiasing_(mode|upscaling)|dlss|upscal", re.I)
 
 
 def rd(p, d=""):
@@ -334,7 +336,7 @@ def lock():
     return f
 
 
-def apply(appid):
+def apply(appid, screen=False):
     key, g = find(appid)
     if not g:
         return print(f"no settings for {appid}")
@@ -359,7 +361,9 @@ def apply(appid):
                 print(f"{g['name']}: can't read {os.path.basename(p)}: {type(e).__name__} {e}")
                 continue
             want = {**f["set"], **{k: v for k, v in mine.get(str(i), {}).items() if k not in f.get("fixed", [])}}
-            pc = {k: doc.get(k) for k in want}
+            pc = {k: doc.get(k) for k in want}  # what's left out below comes back too, if it's changed in the game
+            if screen:
+                want = {k: v for k, v in want.items() if not PICTURE.search(k)}
             for k, v in want.items():
                 doc.put(k, v)
             back = {k: doc.get(k) for k in want}
@@ -483,7 +487,7 @@ def main(a):
     if c in ("apply", "watch", "show", "forget") and len(a) < 2:
         c = ""
     if c == "apply":
-        apply(a[1])
+        apply(a[1], "screen" in a[2:])
     elif c == "watch":
         watch(a[1])
     elif c == "restore":

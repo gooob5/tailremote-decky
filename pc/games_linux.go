@@ -42,6 +42,9 @@ func (l linuxSteam) settings(verb, app string) {
 	if app != "" {
 		args = append(args, app)
 	}
+	if verb == "apply" {
+		args = append(args, "screen") // the official host streams the whole screen, never one window
+	}
 	if verb == "watch" {
 		if err := detach(args, nil); err != nil {
 			log.Printf("game settings: %v", err)

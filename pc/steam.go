@@ -40,6 +40,7 @@ type steam struct {
 
 	// Of the launch under way (launch.go). gen changes with each one.
 	gen      int
+	limiter  int    // the newest frame limiter
 	ours     string // the running game, when the Deck started it
 	note     string // the file that remembers it
 	step     *step

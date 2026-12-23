@@ -4,6 +4,7 @@ here = os.path.dirname(os.path.abspath(__file__))
 spec = importlib.util.spec_from_file_location("trprofile", here + "/../pc/games/trprofile.py")
 T = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(T)
+REAL = json.load(open(here + "/../pc/games/profiles.json"))["games"]
 INI = b";x\r\n[A]\r\nX=1\r\nN=1\r\nN=2\r\nQ=3\r\n\r\n[B]\r\nY=2\r\n"
 REG = b'WINE REGISTRY Version 2\n\n[Software\\\\M\\\\G] 17\n#time=1\n"W"=dword:00000a00\n"S"=hex:31,\\\n  32\n\n[Z] 1\n"W"="x"\n'
 BLK = b'q:t="custom"\n\nvideo{\n  resolution:t="2560 x 1440"\n  vsync:b=no\n}\n\ngraphics{\n  ssaa:r=1\n}\n'
@@ -90,6 +91,24 @@ class Whole(unittest.TestCase):
         T.apply("7")
         self.assertIn(b"Q=2", self.read())
         self.assertIn(b"New=8", self.read())
+
+    def test_whole_screen(self):
+        raw = INI.replace(b"Q=3", b"Q=3\r\nResX=2560\r\nFullscreenMode=1")
+        with open(self.f, "wb") as f:
+            f.write(raw)
+        T.games()["7"]["files"][0]["set"].update({"A|ResX": "1280", "A|FullscreenMode": "2"})
+        T.apply("7", True)
+        self.assertIn(b"ResX=2560\r\nFullscreenMode=1", self.read())
+        self.assertIn(b"Q=4", self.read())
+        self.edit(b"ResX=2560", b"ResX=800")  # changed in the game while streaming: the PC gets its own back
+        T.restore("7")
+        self.assertEqual(self.read(), raw)
+        self.assertEqual(T.own("7"), {})
+
+    def test_whole_screen_leaves_only_quality(self):
+        left = [k.split("|")[-1] for g in REAL.values() for f in g["files"] for k in f["set"] if not T.PICTURE.search(k)]
+        self.assertFalse([k for k in left if any(w in k.lower() for w in ("size", "window", "width", "height", "mode_h"))], left)
+        self.assertTrue({"FrameRateLimit", "sg.ShadowQuality", "video.vsync:b", "video.fpsLimit:i", "CustomFPS", "FramerateCap"} <= set(left), left)
 
     def test_cloud_put_the_old_file_back(self):
         T.apply("7")

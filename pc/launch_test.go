@@ -289,3 +289,30 @@ func TestAnswers(t *testing.T) {
 		}
 	}
 }
+
+func TestLimitOfTheNextGame(t *testing.T) {
+	d, s, _ := launching(t)
+	s.fps, s.looked, s.gen = 60, time.Now().Add(time.Hour), 1
+	limit := func() int { d.mu.Lock(); defer d.mu.Unlock(); return d.limit }
+	old, next := make(chan bool), make(chan bool)
+	d.set("10")
+	go func() { s.limit("10", 1); close(old) }()
+	soon(t, "the first limit", func() bool { return limit() == 60 })
+	s.mu.Lock()
+	s.gen = 2
+	s.limiter++ // the next game's limiter is there before the old one notices
+	s.mu.Unlock()
+	<-old
+	if limit() != 60 {
+		t.Fatal("the old game took the next one's limit away")
+	}
+	go func() { s.limit("10", 2); close(next) }()
+	time.Sleep(20 * time.Millisecond)
+	s.mu.Lock()
+	s.gen = 3
+	s.mu.Unlock()
+	<-next
+	if limit() != 0 {
+		t.Fatal("the limit stayed after the last game")
+	}
+}
