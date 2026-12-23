@@ -76,6 +76,61 @@ jobs:
           ! systemctl --user is-active tailremote-deck-helper
           test ! -e ~/.local/bin/tailremote-deck-helper
 
+  # The other systems TailRemote runs on, and Fedora: the installer as a user of a freshly started system.
+  # The kernel is the build machine's, so the controllers' own test is the one above.
+  distros:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: debian:13
+            setup: apt-get update -qq && apt-get install -qq -y systemd systemd-sysv dbus-user-session libpam-systemd udev kmod curl sudo python3 >/dev/null
+          - image: archlinux:latest
+            setup: pacman -Syu --noconfirm --needed systemd kmod curl sudo python >/dev/null
+          - image: fedora:43
+            setup: dnf -q -y install systemd systemd-udevd systemd-pam kmod curl sudo python3 firewalld >/dev/null
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: out
+          path: out
+      - name: Install, update and remove the helper on ${{ matrix.image }}
+        env:
+          IMAGE: ${{ matrix.image }}
+          SETUP: ${{ matrix.setup }}
+        run: |
+          printf 'FROM %s\nRUN %s\nRUN useradd -m -u 1000 deckuser && echo "deckuser ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/deckuser\nCMD ["/sbin/init"]\n' "$IMAGE" "$SETUP" | docker build -t pc -
+          docker run -d --name pc --privileged --cgroupns=private --tmpfs /run --tmpfs /tmp -v "$PWD/out:/out:ro" pc /sbin/init
+          for _ in $(seq 30); do docker exec pc systemctl list-units >/dev/null 2>&1 && break; sleep 1; done
+          docker exec pc loginctl enable-linger deckuser
+          for _ in $(seq 30); do docker exec pc test -S /run/user/1000/bus && break; sleep 1; done
+          cat > t.sh <<'T'
+          set -ex
+          export XDG_RUNTIME_DIR=/run/user/1000 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus
+          (cd /out && exec python3 -m http.server 8099 --bind 127.0.0.1 >/dev/null 2>&1) &
+          sleep 1
+          export TAILREMOTE_DECKY_BASE=http://127.0.0.1:8099
+          curl -fsSL "$TAILREMOTE_DECKY_BASE/install-linux.sh" | bash -s -- --yes
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:7446/v1/status)" = 403
+          bash /out/install-linux.sh --yes
+          systemctl --user is-active tailremote-deck-helper
+          systemctl --user is-enabled tailremote-deck-helper
+          ~/.local/bin/tailremote-deck-helper --check
+          bash /out/install-linux.sh --uninstall
+          ! systemctl --user is-active tailremote-deck-helper
+          test ! -e ~/.local/bin/tailremote-deck-helper
+          T
+          docker cp t.sh pc:/t.sh
+          if ! docker exec -u deckuser -w /home/deckuser pc bash /t.sh > t.txt 2>&1; then
+            docker exec pc journalctl --no-pager -n 15 >> t.txt 2>&1 || true
+            echo "::error::$(tail -45 t.txt | tr -d '\r' | sed ':a;N;$!ba;s/\n/%0A/g')"
+            exit 1
+          fi
+          cat t.txt
+
   windows:
     needs: build
     strategy:
@@ -149,7 +204,7 @@ jobs:
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [build, linux, windows]
+    needs: [build, linux, distros, windows]
     runs-on: ubuntu-latest
     permissions:
       contents: write
