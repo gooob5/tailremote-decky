@@ -127,6 +127,7 @@ jobs:
         shell: bash
         run: |
           if ! go test -count=1 -v -run TestRealPads ./... 2>&1 | tee t.txt; then
+            powershell -NoProfile -Command "Get-PnpDevice -PresentOnly | Where-Object { \$_.InstanceId -match 'VID_045E|VIGEM|NEFARIUS' } | Format-Table Status, Class, Problem, FriendlyName, InstanceId -AutoSize | Out-String -Width 200" | tee -a t.txt
             echo "::error::$(tail -30 t.txt | tr -d '\r' | sed ':a;N;$!ba;s/\n/%0A/g')"
             exit 1
           fi

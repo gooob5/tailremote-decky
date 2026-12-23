@@ -63,7 +63,7 @@ func TestGameStates(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(root, "steamapps", "libraryfolders.vdf"),
 		[]byte("\"libraryfolders\"\n{\n\t\"1\"\n\t{\n\t\t\"path\"\t\t\""+strings.ReplaceAll(other, `\`, `\\`)+"\"\n\t}\n}\n"), 0o644)
 	f := &fakeSteam{dir: root}
-	s := &steam{os: f}
+	s := &steam{os: f, poll: time.Hour}
 	is := func(want string) map[string]any {
 		t.Helper()
 		st := s.state()
@@ -420,4 +420,48 @@ func TestRumbleEffects(t *testing.T) {
 		t.Fatal("didn't end")
 	}
 	r.play(99, 1, 0)
+}
+
+func TestStartsAfterInstall(t *testing.T) {
+	f := &fakeSteam{dir: t.TempDir()}
+	s := &steam{os: f, poll: 10 * time.Millisecond}
+	const one = "steam://rungameid/77"
+	soon := func(want string) {
+		t.Helper()
+		for i := 0; i < 100 && f.opened() != want; i++ {
+			time.Sleep(10 * time.Millisecond)
+		}
+		if f.opened() != want {
+			t.Fatalf("%q, want %q", f.opened(), want)
+		}
+	}
+	_ = s.launch("77", false)
+	if st := s.state(); st["state"] != "not-installed" {
+		t.Fatal(st)
+	}
+	manifestFile(t, f.dir, "77", "1026")
+	time.Sleep(50 * time.Millisecond)
+	soon(one)
+	manifestFile(t, f.dir, "77", "4")
+	soon(one + " " + one)
+	time.Sleep(50 * time.Millisecond)
+	soon(one + " " + one)
+
+	// Another game was asked for meanwhile, or the Deck has gone: nothing starts.
+	f.mu.Lock()
+	f.urls = nil
+	f.mu.Unlock()
+	_ = s.launch("88", false)
+	_ = s.launch("77", false)
+	manifestFile(t, f.dir, "88", "4")
+	_ = s.launch("99", false)
+	s.mu.Lock()
+	s.asked = s.asked.Add(-time.Minute)
+	asked := s.asked
+	s.looked = time.Now().Add(-time.Minute)
+	s.mu.Unlock()
+	s.afterInstall("99", asked) // gives up at once
+	manifestFile(t, f.dir, "99", "4")
+	time.Sleep(50 * time.Millisecond)
+	soon("steam://rungameid/88 " + one + " steam://rungameid/99")
 }

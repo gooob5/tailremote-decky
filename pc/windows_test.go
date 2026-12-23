@@ -48,14 +48,18 @@ func TestRealPads(t *testing.T) {
 	}
 	defer p.close()
 	x := newXInput(t)
-	time.Sleep(2 * time.Second)
 	p.set(padState{buttons: 1<<bA | 1<<bUp, lt: 200, axes: [4]int16{1000, -2000, 0, 0}})
-	time.Sleep(200 * time.Millisecond)
+	// The first controller of a PC: Windows sets up its driver.
+	var st xstate
+	slot, t0 := -1, time.Now()
+	for time.Since(t0) < 60*time.Second && st.buttons != 0x1001 {
+		time.Sleep(100 * time.Millisecond)
+		st, slot = x.state()
+	}
 	v := p.(*vigemPad)
 	v.mu.Lock()
-	t.Log("serial", v.serial, "sent:", v.last.buttons != 0, "again:", v.send(v.last))
+	t.Log("serial", v.serial, "taken:", v.last == v.want, "after", time.Since(t0))
 	v.mu.Unlock()
-	st, slot := x.state()
 	if slot < 0 || st.buttons != 0x1001 || st.lt != 200 || st.lx != 1000 || st.ly != 2000 {
 		t.Fatalf("%d %+v", slot, st)
 	}

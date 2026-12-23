@@ -28,10 +28,12 @@ type steam struct {
 	app     string // last one asked for
 	asked   time.Time
 	started bool
-	pending bool // waiting for another game to close
+	pending bool      // waiting for another game to close
+	looked  time.Time // when the Deck last asked how the game is doing
+	poll    time.Duration
 }
 
-func newSteam() *steam { return &steam{os: osSteam()} }
+func newSteam() *steam { return &steam{os: osSteam(), poll: 2 * time.Second} }
 
 func (s *steam) found() bool           { return s.os.root() != "" }
 func (s *steam) running() bool         { return s.os.running() }
@@ -106,7 +108,37 @@ func (s *steam) launch(app string, force bool) error {
 
 func (s *steam) start(app string) error {
 	log.Printf("starting %s", app)
+	if id, _ := strconv.ParseUint(app, 10, 64); id>>32 == 0 && s.manifest(app) == nil {
+		s.mu.Lock()
+		asked := s.asked
+		s.mu.Unlock()
+		go s.afterInstall(app, asked)
+	}
 	return s.os.open("steam://rungameid/" + app)
+}
+
+// Steam asks to install a game that isn't there, and leaves it at that. It's started once it's
+// installed, if the Deck is still waiting for it then.
+func (s *steam) afterInstall(app string, asked time.Time) {
+	for end := time.Now().Add(6 * time.Hour); time.Now().Before(end); {
+		time.Sleep(s.poll)
+		s.mu.Lock()
+		ours, waiting := s.app == app && s.asked.Equal(asked), time.Since(s.looked) < 15*time.Second
+		s.mu.Unlock()
+		if !ours || !waiting && time.Since(asked) > 30*time.Second {
+			return
+		}
+		if m := s.manifest(app); m == nil || !m.ready() {
+			continue
+		}
+		if s.os.game() == "" {
+			log.Printf("%s is installed; starting it", app)
+			if err := s.os.open("steam://rungameid/" + app); err != nil {
+				log.Printf("launch %s: %v", app, err)
+			}
+		}
+		return
+	}
 }
 
 func (s *steam) closeGames() int {
@@ -127,6 +159,7 @@ func (s *steam) closeGames() int {
 func (s *steam) state() map[string]any {
 	now := s.os.game()
 	s.mu.Lock()
+	s.looked = time.Now()
 	app, asked, pending := s.app, s.asked, s.pending
 	if app != "" && sameApp(now, app) {
 		s.started = true

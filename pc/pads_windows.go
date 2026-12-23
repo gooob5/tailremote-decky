@@ -2,7 +2,6 @@ package main
 
 import (
 	"errors"
-	"log"
 	"sync"
 	"syscall"
 	"time"
@@ -136,7 +135,9 @@ type vigemPad struct {
 	mu     sync.Mutex
 	b      *bus
 	serial uint32
-	last   padState
+	last   padState // what the driver has
+	want   padState
+	again  bool // a try to send it is due
 	closed bool
 }
 
@@ -161,12 +162,6 @@ func openPad(_ int, tell rumbleFn) (xboxPad, error) {
 		return nil, err
 	}
 	_ = b.do(vigemReady, unsafe.Pointer(&[2]uint32{8, p.serial}), 8, false) // older drivers don't have it
-	p.mu.Lock()
-	err = p.send(padState{})
-	p.mu.Unlock()
-	if err != nil {
-		log.Printf("controllers: first report: %v", err)
-	}
 	// The driver only tells about changes; the Deck is told again while it goes on, so it can stop by
 	// itself when the connection is lost.
 	news := make(chan [2]uint16)
@@ -225,12 +220,28 @@ func (p *vigemPad) send(st padState) error {
 func (p *vigemPad) set(st padState) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.closed || st == p.last {
+	p.want = st
+	if !p.again {
+		p.push()
+	}
+}
+
+// A controller that was just plugged in takes nothing for a moment, the first time on a PC for some seconds.
+func (p *vigemPad) push() {
+	if p.closed || p.want == p.last {
 		return
 	}
-	if p.send(st) == nil {
-		p.last = st
+	if p.send(p.want) == nil {
+		p.last = p.want
+		return
 	}
+	p.again = true
+	time.AfterFunc(50*time.Millisecond, func() {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		p.again = false
+		p.push()
+	})
 }
 
 func (p *vigemPad) close() {
