@@ -52,7 +52,7 @@ func TestRealPads(t *testing.T) {
 	// The first controller of a PC: Windows sets up its driver.
 	var st xstate
 	slot, t0 := -1, time.Now()
-	for time.Since(t0) < 60*time.Second && st.buttons != 0x1001 {
+	for time.Since(t0) < 40*time.Second && st.buttons != 0x1001 {
 		time.Sleep(100 * time.Millisecond)
 		st, slot = x.state()
 	}

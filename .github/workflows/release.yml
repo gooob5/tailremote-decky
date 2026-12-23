@@ -78,7 +78,11 @@ jobs:
 
   windows:
     needs: build
-    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, windows-11-arm] # Windows Server on x64, and a real Windows 11
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -127,8 +131,8 @@ jobs:
         shell: bash
         run: |
           if ! go test -count=1 -v -run TestRealPads ./... 2>&1 | tee t.txt; then
-            powershell -NoProfile -Command "Get-PnpDevice -PresentOnly | Where-Object { \$_.InstanceId -match 'VID_045E|VIGEM|NEFARIUS' } | Format-Table Status, Class, Problem, FriendlyName, InstanceId -AutoSize | Out-String -Width 200" | tee -a t.txt
-            echo "::error::$(tail -30 t.txt | tr -d '\r' | sed ':a;N;$!ba;s/\n/%0A/g')"
+            powershell -NoProfile -File devices.ps1 2>&1 | tee -a t.txt || true
+            echo "::error::$(tail -45 t.txt | tr -d '\r' | sed ':a;N;$!ba;s/\n/%0A/g')"
             exit 1
           fi
       - name: Remove it
