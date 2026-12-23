@@ -21,7 +21,7 @@ A Steam Deck (LCD or OLED; SteamOS, Bazzite or similar) and a PC with Steam:
 
 The two connect over [Tailscale](https://tailscale.com) (free; the same account on both), which also works away from home. Or, without it, over your home network with TailRemote's **Direct Network**.
 
-Tested on one Deck (Bazzite) with one PC (Ubuntu 26.04). On Windows, the helper is only tested by an automatic installation, not yet by a person playing. Reports are welcome under Issues.
+Tested on one Deck (Bazzite) with one PC (Ubuntu 26.04) and TailRemote 2.4.0, with six Steam games and one app without Steam. On Windows, the helper is only tested by an automatic installation, not yet by a person playing. Reports are welcome under Issues.
 
 ## Install
 
