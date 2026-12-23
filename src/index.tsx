@@ -173,6 +173,9 @@ const setArt = (type: number, d: string) => {
 // Dress the TailRemote shortcut as the game, so Steam's own launch screen and its
 // Steam menu (Resume game / Exit game) show the game, as with Remote Play.
 async function dress(appid: string, art: Art, iconHash: string, gameOv?: any) {
+  clearTimeout(tidying); // the last stream's clean-up would undress this one
+  dressedAt = Date.now();
+  for (let i = 0; undressing && i < 50; i++) await sleep(100);
   try {
     let rec = JSON.parse(localStorage.getItem(DRESS) || "null");
     if (!rec) {
@@ -337,6 +340,17 @@ async function undress(why: string) {
   } finally {
     undressing = false;
   }
+}
+// Undress once the shortcut has stopped for good: not when another game has just been put on it.
+let tidying = 0;
+let dressedAt = 0;
+function undressLater(why: string, ms: number) {
+  clearTimeout(tidying);
+  tidying = setTimeout(() => {
+    if (shortcutRunning() === true) return; // its own end comes
+    if (Date.now() - dressedAt < 6000) undressLater(why, 3000); // about to start
+    else void undress(why);
+  }, ms) as unknown as number;
 }
 const shortcutRunning = () => {
   try {
@@ -674,9 +688,7 @@ async function play(appid: string) {
         if (Date.now() - runningAt < 20000 && Date.now() - userExitAt > 30000) say(`${name || "The game"} closed on ${host()} right after it started`);
         if (s.page === "picker") quitShortcut();
         backToGame();
-        setTimeout(() => {
-          if (shortcutRunning() !== true) undress("stream ended");
-        }, 4000);
+        undressLater("stream ended", 4000);
       }
     }, 3000) as unknown as number;
   } catch (e) {
@@ -722,7 +734,7 @@ function installHooks(): () => void {
         setStreaming(false);
         clearInterval(watching);
         backToGame();
-        setTimeout(() => undress("shortcut stopped"), 2500);
+        undressLater("shortcut stopped", 2500);
       }
     });
   } catch (e) {
