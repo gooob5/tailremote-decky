@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # Builds out/TailRemote.zip, as Decky Loader installs it, with install-deck.sh and checksums beside it.
+# Run pc/build.sh first to have the PC's helper in the checksums too.
 set -euo pipefail
 cd "$(dirname "$0")"
 [ -f dist/index.js ] || { echo "build first: npm run build" >&2; exit 1; }
 python3 - <<'P'
 import os, zipfile
-files = ["main.py", "plugin.json", "package.json", "LICENSE", "README.md", "dist/index.js"]
+files = ["main.py", "plugin.json", "package.json", "LICENSE", "README.md", "dist/index.js", "py_modules/trhelper.py"]
 for d, dirs, names in os.walk("client"):
     dirs[:] = sorted(x for x in dirs if x != "__pycache__")
     files += [os.path.join(d, n) for n in sorted(names) if ".bak" not in n]
@@ -19,4 +20,5 @@ with zipfile.ZipFile("out/TailRemote.zip", "w", zipfile.ZIP_DEFLATED) as z:
 print("\n".join(files))
 P
 cp install-deck.sh out/
-(cd out && sha256sum TailRemote.zip install-deck.sh > SHA256SUMS.txt && cat SHA256SUMS.txt)
+rm -f out/SHA256SUMS.txt
+(cd out && sha256sum -- * > SHA256SUMS.txt && cat SHA256SUMS.txt)

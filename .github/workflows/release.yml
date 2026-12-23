@@ -1,7 +1,8 @@
 name: Build and release
 
-# Every push is built and tested. A tag vX.Y.Z also publishes a release with
-# TailRemote.zip (what Decky Loader installs), install-deck.sh and checksums.
+# Every push is built and tested, and the PC's helper installed on a real Ubuntu and a real Windows.
+# A tag vX.Y.Z also publishes a release with TailRemote.zip (what Decky Loader installs), the helper,
+# the installers and checksums.
 on:
   push:
     branches: [main]
@@ -14,23 +15,131 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: pc/go.mod
+          cache: false
+      - name: Build the plugin
+        run: |
+          npm ci
+          npx tsc --noEmit
+          npm run build
+      - name: Test the plugin
+        run: |
+          python3 -m py_compile main.py py_modules/*.py client/*.py
+          python3 tests/test_backend.py
+          bash -n install-deck.sh client/tailremote pc/install-linux.sh
+          shellcheck -S warning install-deck.sh pc/*.sh package.sh
+      - name: Test the helper
+        working-directory: pc
+        run: |
+          test -z "$(gofmt -l .)"
+          go vet ./...
+          GOOS=windows go vet ./...
+          go test -race -count=2 ./...
+      - name: Package
+        run: |
+          pc/build.sh
+          ./package.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: out
+          path: out
+          retention-days: 7
+
+  linux:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: out
+          path: out
+      - name: Install, update and remove the helper
+        run: |
+          sudo loginctl enable-linger "$USER"
+          export XDG_RUNTIME_DIR="/run/user/$(id -u)" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$(id -u)/bus"
+          for i in $(seq 20); do [ -S "$XDG_RUNTIME_DIR/bus" ] && break; sleep 1; done
+          (cd out && exec python3 -m http.server 8099 --bind 127.0.0.1 >/dev/null 2>&1) &
+          sleep 1
+          export TAILREMOTE_DECKY_BASE=http://127.0.0.1:8099
+          curl -fsSL "$TAILREMOTE_DECKY_BASE/install-linux.sh" | bash -s -- --yes
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:7446/v1/status)" = 403
+          bash out/install-linux.sh --yes
+          systemctl --user is-active tailremote-deck-helper
+          ~/.local/bin/tailremote-deck-helper --check | grep -E '"controllers": "(deck|xbox)"'
+          bash out/install-linux.sh --uninstall
+          ! systemctl --user is-active tailremote-deck-helper
+          test ! -e ~/.local/bin/tailremote-deck-helper
+
+  windows:
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: pc/go.mod
+          cache: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: out
+          path: out
+      - name: Test the helper
+        working-directory: pc
+        run: go test -count=1 ./...
+      - name: Install it, with the controller driver
+        shell: powershell
+        run: |
+          $s = Start-Process python -ArgumentList '-m http.server 8099 --bind 127.0.0.1 --directory out' -PassThru -WindowStyle Hidden
+          Start-Sleep 3
+          $env:TAILREMOTE_DECKY_BASE = 'http://127.0.0.1:8099'
+          Invoke-WebRequest -UseBasicParsing "$env:TAILREMOTE_DECKY_BASE/install-windows.ps1" -OutFile i.ps1
+          Get-Content i.ps1 -Raw | Invoke-Expression
+          if (-not (Get-NetFirewallRule -DisplayName 'TailRemote Deck Helper')) { throw 'no firewall rule' }
+          if ((Get-Service ViGEmBus).Status -ne 'Running') { throw 'the driver is not running' }
+          $code = try { (Invoke-WebRequest -UseBasicParsing http://127.0.0.1:7446/v1/status).StatusCode } catch { [int]$_.Exception.Response.StatusCode }
+          if ($code -ne 403) { throw "status $code" }
+          Get-Content i.ps1 -Raw | Invoke-Expression
+          if (@(Get-Process tailremote-deck-helper).Count -ne 1) { throw 'not one helper after an update' }
+          Get-Content "$env:LOCALAPPDATA\Programs\TailRemote Deck Helper\helper.log"
+          if (-not (Select-String -Quiet 'controllers "xbox"' "$env:LOCALAPPDATA\Programs\TailRemote Deck Helper\helper.log")) { throw 'no controllers' }
+      - name: Test real controllers
+        working-directory: pc
+        env:
+          TR_REAL: '1'
+        run: go test -count=1 -v -run TestRealPads ./...
+      - name: Remove it
+        shell: powershell
+        run: |
+          $env:TAILREMOTE_HELPER = 'uninstall'
+          Get-Content i.ps1 -Raw | Invoke-Expression
+          if (Get-Process tailremote-deck-helper -ErrorAction SilentlyContinue) { throw 'still running' }
+          if (Test-Path "$env:LOCALAPPDATA\Programs\TailRemote Deck Helper") { throw 'files left' }
+          if (Get-NetFirewallRule -DisplayName 'TailRemote Deck Helper' -ErrorAction SilentlyContinue) { throw 'firewall rule left' }
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build, linux, windows]
+    runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - name: Build
-        run: |
-          npm ci
-          npm run build
-      - name: Test
-        run: |
-          python3 -m py_compile main.py client/*.py
-          python3 tests/test_backend.py
-          bash -n install-deck.sh client/tailremote
-      - name: Package
-        run: ./package.sh
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: out
+          path: out
       - name: Release
-        if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
@@ -52,6 +161,13 @@ jobs:
           $D/TailRemote.zip
           \`\`\`
 
-          Then open TailRemote in the quick menu and press **Set up TailRemote**. It finds your PC by itself. The PC needs [TailRemote for Linux](https://github.com/$GITHUB_REPOSITORY_OWNER/tailremote#quick-start). Details: [README](https://github.com/$GITHUB_REPOSITORY#readme).
+          Then open TailRemote in the quick menu and press **Set up TailRemote**. It finds your PC by itself.
+
+          The PC needs [TailRemote](https://tailremote.com). For games and controllers, also the helper from this release:
+
+          - Linux, in a terminal: \`curl -fsSL $D/install-linux.sh | bash\`
+          - Windows, in PowerShell: \`irm $D/install-windows.ps1 | iex\`
+
+          Details: [README](https://github.com/$GITHUB_REPOSITORY#readme).
           EOF
           gh release create "$TAG" out/* --title "TailRemote for Steam Deck $TAG" --notes-file notes.md --verify-tag --latest

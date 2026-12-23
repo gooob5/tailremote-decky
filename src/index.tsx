@@ -46,9 +46,9 @@ const artDone = callable<[], void>("art_done");
 const saveIcon = callable<[string, string], string>("save_icon");
 const logRemote = callable<[string], void>("log");
 const setGain = callable<[number], string>("set_gain");
-type Limits = { fps: number; mbps: number; height: number };
+type Limits = { fps: number; mbps: number; height: number; official?: boolean };
 const streamLimits = callable<[Partial<Limits> | null], Limits>("stream_limits");
-const recording = callable<[boolean | null], boolean>("recording");
+const recording = callable<[boolean | null], boolean | null>("recording");
 const markProblem = callable<[string], boolean>("mark_problem");
 const promptGet = callable<[], any>("prompt_get");
 const promptState = callable<[string, string, string], boolean>("prompt_state");
@@ -351,7 +351,7 @@ const shortcutRunning = () => {
 // the PC's Steam stops a launch for a EULA or a launch option: the host sends the details,
 // the Deck shows Steam's own streaming dialog (streamingStore, as Remote Play does), and the
 // answer Steam's dialog would send to the streaming host is caught and sent to the PC instead.
-const TR_VERSION = "1.17.0";
+const TR_VERSION = "1.18.0";
 const SWRAP = ["AcceptStreamingEULA", "StreamingSetLaunchOption", "StreamingContinueStreamGame", "CancelStreamGame", "StreamingCancelStreamGame", "StreamingSetCloudConflictResolution"];
 // the PC's cloud-save times from Steam's action details: any number field named like local/remote time.
 function cloudTimes(d: any): { local: number; remote: number } | null {
@@ -819,12 +819,19 @@ function FirstSetup({ onReady }: { onReady: (ready: boolean) => void }) {
 }
 
 // ---------- the PC ----------
-type Found = { dns: string; name: string; platform: string; steam: boolean; controller: boolean; mine: boolean };
+type Found = { dns: string; name: string; platform: string; steam: boolean; controller: boolean; mine: boolean; official?: boolean; helper?: boolean; code?: boolean; ip?: string; port?: number };
 type Search = { problem: "" | "missing" | "login" | "stopped"; hosts: Found[]; dns: string; name: string; label: string };
 const findHosts = callable<[], Search>("find_hosts");
-const chooseHost = callable<[string], { ok: boolean; why?: string }>("use_host");
+const chooseHost = callable<[string], { ok: boolean; why?: string; code?: boolean; ip?: string; port?: number }>("use_host");
+const useDirect = callable<[string, string, number], { ok: boolean; why?: string }>("use_direct");
+const screenMode = callable<[string | null], string>("screen_mode");
+const SCREENS = [
+  { data: "same", label: "As it is" },
+  { data: "match", label: "Match this Deck (1280x800)" },
+  { data: "virtual", label: "An extra screen for the Deck" },
+];
 const PROBLEM = {
-  missing: "Tailscale isn't installed on this Deck. It connects the Deck and your PC; the plugin's page has the steps.",
+  missing: "No PC found. Tailscale isn't installed on this Deck: it connects the Deck and your PC from anywhere (the plugin's page has the steps). At home it works without: turn on Direct Network in TailRemote on the PC.",
   login: "Tailscale isn't signed in on this Deck. Sign in with the same account as on your PC.",
   stopped: "Tailscale is off on this Deck. Turn it on to reach your PC.",
 };
@@ -834,6 +841,10 @@ function HostSettings({ onHost }: { onHost: () => void }) {
   const [found, setFound] = useState<Search | null>(null);
   const [looking, setLooking] = useState(false);
   const [byHand, setByHand] = useState(false);
+  const [direct, setDirect] = useState<{ name: string; ip: string; port: number } | null>(null);
+  const [code, setCode] = useState("");
+  const [ip, setIp] = useState("");
+  const [screen, setScreen] = useState("same");
   const load = () =>
     hostSettings(readLib().name || "", findShortcut())
       .then((x) => {
@@ -850,8 +861,18 @@ function HostSettings({ onHost }: { onHost: () => void }) {
   };
   useEffect(() => {
     void load().then(look);
+    void screenMode(null).then(setScreen).catch(() => {});
   }, []);
   if (!h) return null;
+  const withCode = async () => {
+    const r = await useDirect(code, direct?.ip || ip, direct?.port || 0).catch(() => null);
+    say(r?.ok ? "Connected to it. Its code is remembered" : r?.why || "Couldn't save");
+    if (r?.ok) {
+      setDirect(null);
+      setCode("");
+      await look();
+    }
+  };
   const save = async () => {
     const r = await setHost(h.name, h.mac).catch(() => null);
     say(r?.ok ? "Saved" : r?.why || "Couldn't save");
@@ -867,8 +888,16 @@ function HostSettings({ onHost }: { onHost: () => void }) {
         ? now.steam
           ? now.controller
             ? "Ready to stream games"
-            : "Ready to stream games. For trackpads and gyro, run once on the PC: tailremote steam-setup"
-          : "Streams its desktop. Starting games needs TailRemote's Linux version with Steam"
+            : now.official
+              ? now.platform === "windows"
+                ? "Ready to stream games. For controllers, install the ViGEmBus driver on the PC: run the helper's installer again"
+                : "Ready to stream games. For controllers, run the helper's installer again on the PC"
+              : "Ready to stream games. For trackpads and gyro, run once on the PC: tailremote steam-setup"
+          : now.official && !now.helper
+            ? now.platform === "macos"
+              ? "Streams its desktop"
+              : "Streams its desktop. For games and controllers, install the TailRemote Deck Helper on the PC: one line, on the plugin's page"
+            : "Streams its desktop. Steam isn't installed there"
         : found?.name
           ? `${found.label || found.name} isn't answering: it's off, asleep or TailRemote isn't running there`
           : hosts.length
@@ -881,19 +910,45 @@ function HostSettings({ onHost }: { onHost: () => void }) {
           <DropdownItem
             label="PC"
             strDefaultLabel="Choose..."
-            rgOptions={hosts.map((x) => ({ data: x.dns, label: x.name + (x.steam ? "" : " (desktop only)") }))}
+            rgOptions={hosts.map((x) => ({ data: x.dns, label: x.name + (x.code ? " (this network, needs its code)" : x.steam ? "" : " (desktop only)") }))}
             selectedOption={found?.dns}
             onChange={async (o: any) => {
               const r = await chooseHost(o.data).catch(() => null);
+              if (r?.code) {
+                setDirect({ name: hosts.find((x) => x.dns === o.data)?.name || "the PC", ip: r.ip || "", port: r.port || 0 });
+                return;
+              }
+              setDirect(null);
               if (!r?.ok) say(r?.why || "Couldn't save");
               await look();
             }}
           />
         </PanelSectionRow>
       )}
+      {direct && (
+        <>
+          <PanelSectionRow>
+            <TextField label={`Code of ${direct.name}`} description="TailRemote shows it on the PC, under Direct Network" value={code} onChange={(e: any) => setCode(e.target.value)} />
+          </PanelSectionRow>
+          <PanelSectionRow>
+            <ButtonItem layout="below" disabled={!code} onClick={withCode}>Connect to it</ButtonItem>
+          </PanelSectionRow>
+        </>
+      )}
       <PanelSectionRow>
         <Field focusable description={text} />
       </PanelSectionRow>
+      {now?.official && (
+        <PanelSectionRow>
+          <DropdownItem
+            label="The PC's screen"
+            description={screen === "match" ? "Changed while you stream, if the PC can; put back afterwards" : screen === "virtual" ? "For desktop work: games usually open on the PC's main screen" : undefined}
+            rgOptions={now.platform === "linux" ? SCREENS.filter((x) => x.data !== "match") : SCREENS /* on Linux, TailRemote resizes extra screens only */}
+            selectedOption={now.platform === "linux" && screen === "match" ? "same" : screen}
+            onChange={async (o: any) => setScreen(await screenMode(o.data).catch(() => screen))}
+          />
+        </PanelSectionRow>
+      )}
       <PanelSectionRow>
         <ButtonItem layout="below" disabled={looking} onClick={look}>Look again</ButtonItem>
       </PanelSectionRow>
@@ -910,6 +965,17 @@ function HostSettings({ onHost }: { onHost: () => void }) {
           </PanelSectionRow>
           <PanelSectionRow>
             <ButtonItem layout="below" onClick={save}>Save</ButtonItem>
+          </PanelSectionRow>
+          <PanelSectionRow>
+            <TextField label="Without Tailscale: the PC's address" description="Or the whole link TailRemote shows under Direct Network, as the code" value={ip} onChange={(e: any) => setIp(e.target.value)} />
+          </PanelSectionRow>
+          {!direct && (
+            <PanelSectionRow>
+              <TextField label="Its code" value={code} onChange={(e: any) => setCode(e.target.value)} />
+            </PanelSectionRow>
+          )}
+          <PanelSectionRow>
+            <ButtonItem layout="below" disabled={!code} onClick={withCode}>Connect without Tailscale</ButtonItem>
           </PanelSectionRow>
         </>
       )}
@@ -946,7 +1012,7 @@ function StreamLimits() {
     <PanelSection title="Stream quality">
       {row("fps", "Frame rate limit", FPS)}
       {row("mbps", "Bandwidth limit", BANDWIDTH)}
-      {row("height", "Resolution limit", RESOLUTION, "Frame rate and resolution change with the next stream")}
+      {!v.official && row("height", "Resolution limit", RESOLUTION, "Frame rate and resolution change with the next stream")}
     </PanelSection>
   );
 }

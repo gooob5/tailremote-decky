@@ -20,7 +20,7 @@ function render(){const l=$("list");l.innerHTML="";items.forEach((it,i)=>{const 
  d.onclick=()=>{sel=i;go()};l.appendChild(d)});const s=l.children[sel];s&&s.scrollIntoView({block:"nearest"})}
 async function scan(){if(busy)return;busy=true;$("sub").textContent="Scanning tailnet…";
  try{const r=await (await fetch("/api/hosts")).json();query=r.query||"";rparam=r.return_param||"";const prevKey=items[sel]&&items[sel].key;items=[];
-  for(const h of r.hosts){items.push({key:h.dns,icon:ico(h.os),title:h.name,desc:h.dns,url:h.url});
+  for(const h of r.hosts){items.push({key:h.dns,icon:ico(h.os),title:h.name,desc:h.desc||h.dns,url:h.url});
    if(h.bigpicture)items.push({key:h.dns+"#bp",icon:"🎮",title:h.name+" — Steam Big Picture",desc:query?"Connects and opens Big Picture":"Connects (Big Picture auto-start not available yet)",url:h.url+(query?(h.url.includes("?")?"&":"?")+query:"")})}
   items.push({key:"quit",icon:"⏻",title:"Quit",desc:"",quit:true});
   const k=items.findIndex(i=>i.key===prevKey);sel=k>=0?k:0;

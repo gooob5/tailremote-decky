@@ -1,0 +1,348 @@
+"""The official TailRemote and this plugin: finding PCs on the home network, the helper program that runs
+beside TailRemote on the PC (Steam games, controllers), and what the official viewer page lacks."""
+import http.client, json, logging, os, re, socket, struct, threading, time
+
+LOG = logging.getLogger("tailremote-panel")
+HELPER_PORT = 7446
+DIRECT_PORT = 7444
+
+
+# ---------- PCs on the home network (TailRemote's Direct Network), over mDNS ----------
+SERVICE = "_tailremote._tcp.local"
+
+def _name(labels):
+    return b"".join(bytes([len(x)]) + x for x in (l.encode() for l in labels.split("."))) + b"\0"
+
+def mdns_query():
+    """A question for PTR records, answered to this address alone (the QU bit)."""
+    return struct.pack(">6H", 0, 0, 1, 0, 0, 0) + _name(SERVICE) + struct.pack(">HH", 12, 0x8001)
+
+def _read_name(b, i, depth=0):
+    out = []
+    while True:
+        n = b[i]
+        if n & 0xC0 == 0xC0:
+            if depth > 10:
+                raise ValueError("name")
+            out += _read_name(b, (n & 0x3F) << 8 | b[i + 1], depth + 1)[0]
+            return out, i + 2
+        i += 1
+        if not n:
+            return out, i
+        if len(out) > 40:
+            raise ValueError("name")
+        out.append(b[i:i + n].decode("utf-8", "replace"))
+        i += n
+
+def mdns_parse(b):
+    """The TXT entries of TailRemote's records in an answer: [{name, os, host, port, scheme, url}]."""
+    found = []
+    try:
+        q, *counts = struct.unpack(">4H", b[4:12])
+        i = 12
+        for _ in range(q):
+            i = _read_name(b, i)[1] + 4
+        for _ in range(min(sum(counts), 60)):
+            name, i = _read_name(b, i)
+            typ, _, _, ln = struct.unpack(">HHIH", b[i:i + 10])
+            i += 10
+            if typ == 16 and ".".join(name).lower().endswith(SERVICE):
+                d, j = {}, i
+                while j < i + ln:
+                    s = b[j + 1:j + 1 + b[j]].decode("utf-8", "replace")
+                    j += 1 + b[j]
+                    k, eq, v = s.partition("=")
+                    if eq:
+                        d[k.lower()] = v[:200]
+                found.append(d)
+            i += ln
+    except (IndexError, struct.error, ValueError):
+        pass
+    return found
+
+def private_ip(s):
+    m = re.fullmatch(r"(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})", str(s))
+    if not m or any(int(x) > 255 for x in m.groups()):
+        return False
+    a, b = int(m[1]), int(m[2])
+    return a == 10 or a == 192 and b == 168 or a == 172 and 16 <= b < 32 or a == 169 and b == 254
+
+def discover(wait=1.5):
+    """PCs that offer Direct Network here: [{name, os, ip, port}]."""
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    hosts = {}
+    try:
+        s.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 1)
+        s.settimeout(0.2)
+        end, again = time.monotonic() + wait, 0.0
+        while time.monotonic() < end:
+            if time.monotonic() >= again:
+                again = time.monotonic() + 0.6
+                s.sendto(mdns_query(), ("224.0.0.251", 5353))
+            try:
+                b, (ip, _) = s.recvfrom(9000)
+            except socket.timeout:
+                continue
+            for d in mdns_parse(b):
+                h = found_host(d, ip)
+                if h:
+                    hosts[(h["name"], h["ip"])] = h
+    except OSError as e:
+        LOG.info("home network: %s", e)
+    finally:
+        s.close()
+    return sorted(hosts.values(), key=lambda h: h["name"].lower())
+
+def found_host(d, sender):
+    """A PC from its own announcement; only at the address it was sent from."""
+    if d.get("scheme") != "http" or not private_ip(sender) or not str(d.get("port", "")).isdigit():
+        return None  # with a url it's one that's reached over Tailscale
+    port = int(d["port"])
+    return {"name": (d.get("name") or sender)[:40], "os": d.get("os", "")[:20], "ip": sender, "port": port} if 0 < port < 65536 else None
+
+def clean_code(code):
+    """A Direct Network code, or the whole address with one, as people type or paste it: (code, ip, port)."""
+    s = str(code).strip()
+    m = re.fullmatch(r"(?:http://)?([\d.]+)(?::(\d+))?/(?:t/|\?token=)([^/?&\s]+)/?", s, re.I)
+    ip, port = "", 0
+    if m:
+        ip, port, s = m[1], int(m[2] or 80), m[3]
+    s = re.sub(r"\s", "", s)
+    if len(s.replace("-", "")) == 6:
+        s = s.replace("-", "").upper().replace("O", "0").replace("I", "1").replace("L", "1")
+    return (s if re.fullmatch(r"[A-Za-z0-9_.~-]{4,64}", s) else ""), ip, port
+
+def direct_status(ip, port, code, timeout=3):
+    """TailRemote's status with that code. None: not there; "code": it doesn't take the code."""
+    try:
+        c = http.client.HTTPConnection(ip, port, timeout=timeout)
+        c.request("GET", "/api/status", headers={"Cookie": "tr_auth=" + code})
+        r = c.getresponse()
+        b = r.read(200_000)
+        c.close()
+        if r.status in (401, 403, 429):
+            return "code"
+        j = json.loads(b)
+        return j if isinstance(j, dict) and j.get("platform") else None
+    except (OSError, ValueError, http.client.HTTPException):
+        return None
+
+
+# ---------- the helper on the PC ----------
+class Helper:
+    def __init__(self, host, code="", port=HELPER_PORT):
+        self.host, self.code, self.port = host, code, port
+        self.info = {}
+
+    def headers(self):
+        h = {"X-TailRemote-Deck": "1"}
+        if self.code:
+            h["Authorization"] = "TailRemote " + self.code
+        return h
+
+    def call(self, method, path, body=None, timeout=4):
+        """(HTTP status, answer); status 0 when it isn't there."""
+        try:
+            c = http.client.HTTPConnection(self.host, self.port, timeout=timeout)
+            c.request(method, path, None if body is None else json.dumps(body), {**self.headers(), "Content-Type": "application/json"})
+            r = c.getresponse()
+            j = json.loads(r.read(100_000) or b"{}")
+            c.close()
+            return r.status, j if isinstance(j, dict) else {}
+        except (OSError, ValueError, http.client.HTTPException) as e:
+            return 0, {"error": str(e)}
+
+    def status(self, timeout=3):
+        code, j = self.call("GET", "/v1/status", timeout=timeout)
+        if code == 200 and j.get("helper"):
+            self.info = j
+            return j
+        return None
+
+    def game(self):
+        j = self.status()
+        return j.get("game") if j else None
+
+    def launch(self, app, force):
+        return self.call("POST", "/v1/launch", {"app": str(app), "force": bool(force)}, 8)
+
+    def close(self):
+        return self.call("POST", "/v1/close", {}, 8)[0] == 200
+
+    def bigpicture(self, on):
+        return self.call("POST", "/v1/bigpicture", {"open": bool(on)}, 8)[0] == 200
+
+    def connect(self):
+        s = socket.create_connection((self.host, self.port), timeout=5)
+        try:
+            s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            req = "GET /v1/input HTTP/1.1\r\nHost: deck\r\nConnection: Upgrade\r\nUpgrade: tailremote-deck\r\n"
+            s.sendall((req + "".join(f"{k}: {v}\r\n" for k, v in self.headers().items()) + "\r\n").encode())
+            head = b""
+            while b"\r\n\r\n" not in head:
+                d = s.recv(1)  # not into the messages that follow
+                if not d or len(head) > 8000:
+                    raise OSError("closed")
+                head += d
+            if b" 101 " not in head.split(b"\r\n")[0]:
+                raise OSError(head.split(b"\r\n")[0].decode("latin1")[:80])
+            s.settimeout(3)
+            return s
+        except BaseException:
+            s.close()
+            raise
+
+
+class Link:
+    """The controllers' connection to the helper: stays up, says what it was told again after a break."""
+    def __init__(self, helper, on_haptic=None, on_rumble=None):
+        self.helper, self.on_haptic, self.on_rumble = helper, on_haptic, on_rumble
+        self.stop, self.sock, self.lock = threading.Event(), None, threading.Lock()
+        self.ids = self.mode = None
+        self.up = threading.Event()
+        threading.Thread(target=self._run, daemon=True).start()
+
+    def send(self, kind, data=b""):
+        with self.lock:
+            if kind == b"I":
+                self.ids = data
+            elif kind == b"M":
+                self.mode = data
+            return self._put(kind, data)
+
+    def _put(self, kind, data):
+        if not self.sock:
+            return False
+        try:
+            self.sock.sendall(kind + bytes([len(data)]) + data)
+            return True
+        except OSError:
+            self._cut()
+            return False
+
+    def _cut(self):
+        s, self.sock = self.sock, None
+        self.up.clear()
+        if s:
+            try:
+                s.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+    def _run(self):
+        said = False
+        while not self.stop.is_set():
+            try:
+                s = self.helper.connect()
+            except OSError as e:
+                if not said:
+                    LOG.info("helper: controllers can't connect: %s", e)
+                said = True
+                self.stop.wait(1)
+                continue
+            said = False
+            with self.lock:
+                self.sock = s
+                for kind, data in ((b"M", self.mode), (b"I", self.ids)):
+                    if data is not None:
+                        self._put(kind, data)
+                self.up.set()
+            LOG.info("helper: controllers connected")
+            threading.Thread(target=self._alive, args=(s,), daemon=True).start()
+            try:
+                self._read(s)
+            except OSError as e:
+                if not self.stop.is_set():
+                    LOG.info("helper: controllers: %s; connecting again", e)
+            with self.lock:
+                if self.sock is s:
+                    self._cut()
+            s.close()
+            self.stop.wait(0.3)
+
+    def _alive(self, s):
+        while not self.stop.wait(2):
+            with self.lock:
+                if self.sock is not s:
+                    return
+                self._put(b"K", b"")
+
+    def _read(self, s):
+        b = b""
+        while not self.stop.is_set():
+            try:
+                d = s.recv(4096)
+            except socket.timeout:
+                continue
+            if not d:
+                raise OSError("closed by the PC")
+            b += d
+            while len(b) >= 2 and len(b) >= 2 + b[1]:
+                kind, data, b = b[:1], b[2:2 + b[1]], b[2 + b[1]:]
+                try:
+                    if kind == b"H" and len(data) == 64 and self.on_haptic:
+                        self.on_haptic(data)
+                    elif kind == b"R" and len(data) == 7 and self.on_rumble:
+                        self.on_rumble(*struct.unpack("<BHHH", data))
+                except OSError as e:
+                    LOG.info("helper: rumble refused: %s", e)
+
+    def close(self):
+        with self.lock:
+            if self.sock:
+                self._put(b"O", b"")
+            self.stop.set()
+            self._cut()
+
+
+def pad_message(i, st):
+    """A controller's state (buttons, x, y, rx, ry, lt, rt) as the helper takes it."""
+    b, *axes, lt, rt = st
+    c = lambda v: max(-32768, min(32767, int(v)))
+    return struct.pack("<BI4hBB", i, b & 0x1FFFF, *map(c, axes), max(0, min(255, int(lt))), max(0, min(255, int(rt))))
+
+
+# ---------- the official viewer page ----------
+# It has no interface for launchers, so this adds the one the plugin talks to (window.trPanel), with what the
+# page can do itself; games and controllers go through the helper. %s: {back: where Exit goes, screen: ...}.
+SHIM = r"""(o=>{const $=i=>document.getElementById(i),v=$('screen');
+if(!v||!$('stage')||!$('connection'))return 0;if(window.trPanel)return window.trPanel.official?1:3;
+const S={app:'',running:false,game:null,steam:false};
+const sid=()=>performance.getEntriesByType('resource').map(r=>(r.name.match(/\/api\/sessions\/([^\/?]+)/)||[])[1]).filter(Boolean).pop()||'';
+const api=(p,m,b)=>fetch(p,{method:m||'GET',headers:b?{'Content-Type':'application/json'}:{},body:b?JSON.stringify(b):undefined}).then(async r=>{if(!r.ok)throw new Error(r.status+' '+(await r.text()).slice(0,120));return r.json().catch(()=>({}))});
+const up=()=>!!(v.srcObject&&v.videoWidth>0&&$('connection').hidden);
+performance.setResourceTimingBufferSize(2000);
+const post=()=>{performance.getEntriesByType('resource').length>1500&&performance.clearResourceTimings()};setInterval(post,60000);
+const limits={fps:0,mbps:0,...o.limits};let shown='';
+const push=()=>{const s=sid();if(!s||!up())return;shown=s;const b={};if(limits.fps)b.fps=[30,60,90].find(f=>f>=limits.fps)||120;if(limits.mbps){b.maxBitrateMbps=limits.mbps;b.updateBitrate=true;if(!b.fps)b.fps=60}
+ if(Object.keys(b).length)api('/api/sessions/'+encodeURIComponent(s)+'/stream','POST',b).catch(()=>{shown=''})};
+setInterval(()=>{if(up()&&sid()!==shown)push()},1000);
+// The PC's screen for this stream: as it is, matched to this Deck, or an extra one of the Deck's size.
+let made='',asked=false,screenSays='';
+const cur=()=>decodeURIComponent(location.pathname.split('/')[2]||'');
+const fit=async()=>{if(asked||!o.screen||o.screen==='same'||!up())return;asked=true;
+ try{const h=await api('/api/status'),mac=h.platform==='macos',w=o.w||1280,t=o.h||800,size=mac?{width:w,height:t,hiDPI:false}:{width:w,height:t};
+  if(o.screen==='virtual'){if(!h.virtualDisplays){screenSays='no virtual displays on this PC';return}
+   if((h.displays||[]).some(d=>d.isVirtual&&d.id===cur())){return}
+   const old=(h.displays||[]).find(d=>d.isVirtual),d=old||await api('/api/displays','POST',size);if(!old)sessionStorage.setItem('tr.made',d.id);
+   window.__trKeep=1;location.assign('/display/'+encodeURIComponent(d.id));return}
+  if(!h.displayModes){screenSays='this PC can\'t change its screen size';return}
+  const d=(h.displays||[]).find(d=>d.id===cur());
+  if(h.platform==='linux'&&d&&!d.isVirtual){screenSays='TailRemote on Linux can only resize extra screens';return}
+  await api('/api/displays/'+encodeURIComponent(cur())+'/mode','POST',{...size,sessionID:sid()});made='match';screenSays='matched'}
+ catch(e){const m=String(e.message||e);screenSays=/^4(04|22)/.test(m)?'this PC can\'t change its screen size':m}};
+setInterval(fit,700);
+const undo=async()=>{const id=sessionStorage.getItem('tr.made');sessionStorage.removeItem('tr.made');
+ const opt=(m,b)=>({method:m,keepalive:true,headers:{'Content-Type':'application/json'},body:b});
+ if(id)await fetch('/api/displays/'+encodeURIComponent(id),opt('DELETE')).catch(()=>{});
+ else if(made==='match')await fetch('/api/displays/'+encodeURIComponent(cur())+'/mode',opt('POST',JSON.stringify({restore:true,sessionID:sid()}))).catch(()=>{})};
+const say=d=>window.dispatchEvent(new CustomEvent('tailremote-game-state',{detail:d}));
+window.trPanel={official:true,send:()=>false,exit:async()=>{await Promise.race([undo(),new Promise(r=>setTimeout(r,1500))]);if(o.back)location.assign(o.back);else window.close()},
+ guide:()=>false,closeGame:()=>false,launchApp:(app,force)=>false,fresh:app=>{S.app=app;S.last='';S.running=false;S.game=null;return 1},
+ streamSettings:()=>limits,setStreamSettings:x=>{Object.assign(limits,x);push();return limits},
+ status:()=>({connected:up(),steam:S.steam,path:location.pathname,app:S.app,gameRunning:S.running,gameState:S.game,screen:screenSays}),
+ // From the plugin: what the helper on the PC says about the game.
+ game:(app,g)=>{S.app=app||'';if(!g)return 1;const st=g.state;S.running=st==='running';if(S.running)S.game=null;const d=JSON.stringify([st,g.done,g.total]);
+  if(d!==S.last){S.last=d;if(['downloading','not-installed','launching','busy'].includes(st)){S.game={state:st,done:g.done,total:g.total,running:g.running};say(S.game)}}return 1},
+ big:on=>{S.steam=!!on;return 1}};
+return 2})(%s)"""
