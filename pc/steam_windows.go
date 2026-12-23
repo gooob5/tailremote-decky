@@ -82,7 +82,7 @@ func regDword(key, name string) uint32 {
 
 func (windowsSteam) root() string {
 	for _, p := range []string{
-		regString(syscall.HKEY_CURRENT_USER, steamKey, "SteamPath"), // written by Steam itself, late at its first start
+		regString(syscall.HKEY_CURRENT_USER, steamKey, "SteamPath"),                              // written by Steam itself, late at its first start
 		regString(syscall.HKEY_LOCAL_MACHINE, `SOFTWARE\WOW6432Node\Valve\Steam`, "InstallPath"), // by its installer
 		regString(syscall.HKEY_LOCAL_MACHINE, `SOFTWARE\Valve\Steam`, "InstallPath"),
 	} {
