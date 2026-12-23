@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: [main.py, 'py_modules/**', tests/official.py, .github/workflows/official.yml]
+    paths: [main.py, 'py_modules/**', 'pc/**', tests/official.py, .github/workflows/official.yml]
 
 permissions:
   contents: read
@@ -57,11 +57,13 @@ jobs:
             Start-Process .\s.exe -ArgumentList '/S' -Wait
             Start-Process "${env:ProgramFiles(x86)}\Steam\steam.exe" -ArgumentList '-silent'
             foreach ($i in 1..60) { $c = (.\helper.exe --check | Out-String); if ($c -match '"steam": true' -and $c -match '"steamRunning": true') { break }; Start-Sleep 1 }
+            "Steam's registry: user '$((Get-ItemProperty HKCU:\Software\Valve\Steam -ErrorAction SilentlyContinue).SteamPath)', system '$((Get-ItemProperty HKLM:\SOFTWARE\WOW6432Node\Valve\Steam -ErrorAction SilentlyContinue).InstallPath)'" | Out-File -Append out.txt -Encoding utf8
             "Steam after $i s: $($c -replace '\s+', ' ')" | Out-File -Append out.txt -Encoding utf8
-            if ($i -eq 60) { "WRONG the helper doesn't see Steam" | Out-File -Append out.txt -Encoding utf8 }
+            $seen = $c -match '"steam": true' -and $c -match '"steamRunning": true'
+            if (-not $seen) { "WRONG the helper doesn't see Steam" | Out-File -Append out.txt -Encoding utf8 }
             $env:PYTHONIOENCODING = 'utf-8'
             cmd /c "python tests\official.py $url windows ""$chrome"" > py.txt 2>&1"
-            $rc = $LASTEXITCODE
+            $rc = if ($seen) { $LASTEXITCODE } else { 1 }
           } catch { $rc = 1; "$_ ($($_.InvocationInfo.ScriptLineNumber))" | Out-File -Append out.txt }
           Get-Content out.txt, py.txt -ErrorAction SilentlyContinue
           # Shown on the run's page to everyone; the log needs a GitHub account.

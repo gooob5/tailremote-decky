@@ -47,11 +47,11 @@ func tailscaleExe() string {
 
 const steamKey = `Software\Valve\Steam`
 
-func regValue(key, name string) ([]byte, uint32) {
+func regValue(hive syscall.Handle, key, name string) ([]byte, uint32) {
 	k, _ := syscall.UTF16PtrFromString(key)
 	n, _ := syscall.UTF16PtrFromString(name)
 	var h syscall.Handle
-	if syscall.RegOpenKeyEx(syscall.HKEY_CURRENT_USER, k, 0, syscall.KEY_READ, &h) != nil {
+	if syscall.RegOpenKeyEx(hive, k, 0, syscall.KEY_READ, &h) != nil {
 		return nil, 0
 	}
 	defer syscall.RegCloseKey(h)
@@ -64,8 +64,8 @@ func regValue(key, name string) ([]byte, uint32) {
 	return buf[:size], typ
 }
 
-func regString(key, name string) string {
-	b, typ := regValue(key, name)
+func regString(hive syscall.Handle, key, name string) string {
+	b, typ := regValue(hive, key, name)
 	if typ != syscall.REG_SZ || len(b) < 2 {
 		return ""
 	}
@@ -73,7 +73,7 @@ func regString(key, name string) string {
 }
 
 func regDword(key, name string) uint32 {
-	b, typ := regValue(key, name)
+	b, typ := regValue(syscall.HKEY_CURRENT_USER, key, name)
 	if typ != syscall.REG_DWORD || len(b) != 4 {
 		return 0
 	}
@@ -81,14 +81,20 @@ func regDword(key, name string) uint32 {
 }
 
 func (windowsSteam) root() string {
-	p := filepath.FromSlash(regString(steamKey, "SteamPath"))
-	if p == "" || p == "." {
-		return ""
+	for _, p := range []string{
+		regString(syscall.HKEY_CURRENT_USER, steamKey, "SteamPath"), // written by Steam itself, late at its first start
+		regString(syscall.HKEY_LOCAL_MACHINE, `SOFTWARE\WOW6432Node\Valve\Steam`, "InstallPath"), // by its installer
+		regString(syscall.HKEY_LOCAL_MACHINE, `SOFTWARE\Valve\Steam`, "InstallPath"),
+	} {
+		p = filepath.FromSlash(p)
+		if !filepath.IsAbs(p) {
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(p, "steam.exe")); err == nil {
+			return p
+		}
 	}
-	if _, err := os.Stat(filepath.Join(p, "steam.exe")); err != nil {
-		return ""
-	}
-	return p
+	return ""
 }
 
 func (w windowsSteam) open(url string) error {
