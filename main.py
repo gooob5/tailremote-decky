@@ -622,21 +622,45 @@ class _Pad:
             os.close(self.fd)
             self.fd = -1
 
-def _steam_pad(n):
-    """The input device of Steam's virtual pad n, None when there is none."""
+PAD_FILE = os.path.join(decky.DECKY_USER_HOME, ".local/share/Steam/config/virtualgamepadinfo.txt")
+
+def _steam_pads():
+    """Steam's virtual pads: {number: input device}."""
+    out = {}
     for d in glob.glob("/sys/class/input/event*/device"):
         try:
-            if open(d + "/name").read().strip() == f"Microsoft X-Box 360 pad {n}" and open(d + "/id/vendor").read().strip() == "28de":
-                return "/dev/input/" + d.split("/")[-2]
+            with open(d + "/name") as f:
+                m = re.fullmatch(r"Microsoft X-Box 360 pad (\d+)", f.read().strip())
+            if m:
+                with open(d + "/id/vendor") as f:
+                    if f.read().strip() == "28de":
+                        out[int(m[1])] = "/dev/input/" + d.split("/")[-2]
         except OSError:
             continue
-    return None
+    return out
 
-PAD_SETTLE = 0.3  # Steam renumbers its pads at a controller's first press, and its list says so a little later
+def _pad_file(text):
+    """Whose each virtual pad is: Steam writes this for the games, the moment it renumbers. (The list its
+    own pages have is late, and stays wrong at times.) The Deck's own pad is left out."""
+    out = []
+    for n, body in re.findall(r"^\[slot (\d+)\]\n(.*?)(?=^\[slot |\Z)", text, re.S | re.M):
+        v = dict(l.split("=", 1) for l in body.splitlines() if "=" in l)
+        try:
+            vid, pid = int(v["VID"], 16), int(v["PID"], 16)
+        except (KeyError, ValueError):
+            continue
+        if (vid, pid) != (0x28de, 0x1205):
+            out.append({"n": int(n), "key": v.get("handle") or f"{vid:x}:{pid:x}:{n}", "vid": vid, "pid": pid,
+                        "id": "%04x%04x" % (vid, pid), "name": v.get("name") or "Controller"})
+    return out
+
+PAD_SETTLE = 0.05  # Steam renumbers its pads at a controller's first press, and its file says so about then
 
 class _Pads:
     def __init__(self):
-        self.stop, self.want = None, []  # want: [{i: Steam's controller number, n: virtual pad, vid, pid, name}]
+        # From the frontend, for when Steam's file isn't there: [{i: controller, n: virtual pad, id, name}]
+        self.stop, self.want = None, []
+        self.file, self.devs, self.looked, self.now, self.ids = None, {}, 0.0, [], {}
         self.rumbles = 0
         # Controllers touched during this stream. One that's only switched on isn't a player: the first
         # one used is, as Steam itself has it.
@@ -644,6 +668,37 @@ class _Pads:
 
     def running(self):
         return self.stop is not None and not self.stop.is_set()
+
+    def wanted(self, again=False):
+        """The controllers there are now, each with a number that stays its own, and its input device."""
+        try:
+            t = os.stat(PAD_FILE).st_mtime_ns
+        except OSError:
+            t = None
+        m = time.monotonic()
+        if t == self.file and not again and m - self.looked < 0.25:
+            return self.now
+        self.looked, self.devs = m, _steam_pads()
+        try:
+            with open(PAD_FILE) as f:
+                text = f.read()
+            if not text:
+                return self.now  # just being written
+            have = _pad_file(text)
+        except (OSError, ValueError):
+            have = [{**w, "key": str(w["i"])} for w in self.want]
+        self.file = t
+        have = [w for w in have if w["n"] in self.devs]  # one that's gone can stay in the file
+        keys = {w["key"] for w in have}
+        self.ids = {k: i for k, i in self.ids.items() if k in keys}
+        for w in have:
+            if w["key"] not in self.ids:
+                self.ids[w["key"]] = next(i for i in range(16) if i not in self.ids.values())
+        now = [{**w, "i": self.ids[w["key"]], "dev": self.devs[w["n"]]} for w in have]
+        if [(w["key"], w["n"]) for w in now] != [(w["key"], w["n"]) for w in self.now]:
+            LOG.info("pads: %s", ", ".join(f"{w['i']}: {w['name']} {w['id']} (Steam's pad {w['n']})" for w in now) or "no other controller")
+        self.now = now
+        return now
 
     def start(self, ws_url):
         import threading
@@ -755,9 +810,9 @@ class _Pads:
         try:
             while not stop.is_set() and not gone.is_set():
                 now = time.monotonic()
-                want = {w["i"]: w for w in self.want}
+                want = {w["i"]: w for w in self.wanted()}
                 moved = {}
-                for i in [i for i, p in pads.items() if i not in want or p.n != want[i]["n"]]:
+                for i in [i for i, p in pads.items() if i not in want or (p.n, p.path) != (want[i]["n"], want[i]["dev"])]:
                     p = pads.pop(i)
                     p.close()
                     later.pop(i, None)
@@ -772,15 +827,13 @@ class _Pads:
                 for i, w in want.items():
                     if w["n"] in moved and (i, w["id"]) not in self.used:
                         waiting[i] = [0, moved[w["n"]][1]]  # that press was this controller's
-                if set(want) - set(pads) and now - look > 0.5:
+                if set(want) - set(pads) and now - look > 0.1:
                     look = now
                     for i in set(want) - set(pads):
-                        dev = _steam_pad(want[i]["n"])
+                        dev = want[i]["dev"]
                         try:
-                            if dev:
-                                pads[i] = _Pad(dev)
-                                pads[i].n = want[i]["n"]
-                                LOG.info("pads: %s is controller %s (Steam's pad %s)", want[i]["name"], i, want[i]["n"])
+                            pads[i] = _Pad(dev)
+                            pads[i].n = want[i]["n"]
                         except OSError as e:
                             LOG.info("pads: %s: %s", dev, e)
                 self.used = {u for u in self.used if u[0] in want and want[u[0]]["id"] == u[1]}
@@ -810,6 +863,7 @@ class _Pads:
                             states = p.read()
                         except OSError:
                             pads.pop(i).close()
+                            self.looked = 0.0
                             for x in (sent, waiting, later):
                                 x.pop(i, None)
                             send(f"__trPadsIn({i},0,0,0,0,0,0,0)")
@@ -1874,7 +1928,6 @@ class Plugin:
             except (KeyError, TypeError, ValueError):
                 pass
         PADS.want = want
-        LOG.info("pads: Steam has %s", ", ".join(f"{w['name']} {w['id']} (pad {w['n']})" for w in want) or "no other controller")
         return True
 
     async def pad_players(self, mode=None):
