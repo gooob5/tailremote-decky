@@ -10,6 +10,7 @@ func (*recorder) state() any                   { return nil }
 func (*recorder) set(bool)                     {}
 func (*recorder) start(string, bool)           {}
 func (*recorder) stop(string)                  {}
+func (*recorder) leftover()                    {}
 func (*recorder) folder() string               { return "" }
 func (*recorder) event(string, map[string]any) {}
 func (*recorder) lines([]json.RawMessage) bool { return false }

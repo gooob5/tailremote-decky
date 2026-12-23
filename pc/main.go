@@ -71,8 +71,9 @@ func main() {
 		log.Fatalf("listen: %v", err)
 	}
 	log.Printf("TailRemote Deck Helper %s on port %d (steam %v, controllers %q)", Version, *port, s.steam.found(), padSupport())
-	s.steam.recall()
+	s.steam.rec.leftover()
 	s.steam.os.frames(0, "")
+	s.steam.recall()
 	s.input.tap = s.steam.rec.pad
 	s.input.here = newDesk()
 	go s.steam.rec.state()                // looks once whether this PC can
@@ -85,6 +86,7 @@ func main() {
 		log.Printf("serve: %v", err)
 	}
 	s.input.closeAll()
+	s.steam.rec.stop("disconnect")
 }
 
 func (s *server) status() map[string]any {
@@ -152,6 +154,9 @@ func (s *server) handler() http.Handler {
 		}
 		if q.On != nil {
 			s.steam.rec.set(*q.On)
+		}
+		if len(q.Lines) > 0 && q.Stop == "" {
+			s.steam.recordOn()
 		}
 		ok := s.steam.rec.lines(q.Lines)
 		if q.Stop != "" {

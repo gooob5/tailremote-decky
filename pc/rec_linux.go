@@ -145,6 +145,20 @@ func (r *recorder) start(app string, joined bool) {
 	go r.guard(dir)
 }
 
+// A recording that a crash left open: its tool would wait for the end forever.
+func (r *recorder) leftover() {
+	dirs, _ := filepath.Glob(filepath.Join(r.home, ".local/share/tailremote/rec/2*"))
+	for _, d := range dirs {
+		st, err := os.Stat(filepath.Join(d, "events.jsonl"))
+		if err != nil || time.Since(st.ModTime()) > 24*time.Hour {
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(d, "closed")); err != nil {
+			_ = os.WriteFile(filepath.Join(d, "closed"), nil, 0o600)
+		}
+	}
+}
+
 // Ends a recording whose Deck has gone.
 func (r *recorder) guard(dir string) {
 	for {

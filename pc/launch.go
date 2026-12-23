@@ -282,6 +282,20 @@ func (s *steam) close(force bool) (n int, kept bool) {
 	return
 }
 
+// The Deck slept, or this helper was restarted, and the stream of the same game goes on: so does its recording.
+func (s *steam) recordOn() {
+	if s.rec == nil || s.rec.folder() != "" {
+		return
+	}
+	s.mu.Lock()
+	app := s.ours
+	s.mu.Unlock()
+	if app != "" && sameApp(s.os.game(), app) {
+		s.rec.start(app, true)
+		s.tell("steam", map[string]any{"type": "game", "msg": map[string]any{"type": "game-started"}})
+	}
+}
+
 // Which game the Deck started, also after a restart of the helper.
 func (s *steam) keep(app string) {
 	s.mu.Lock()
@@ -302,6 +316,8 @@ func (s *steam) recall() {
 	b, _ := os.ReadFile(s.note)
 	if app := strings.TrimSpace(string(b)); validApp(app) && sameApp(s.os.game(), app) {
 		s.ours = app
+		s.setFrames(0)
+		go s.limit(app, s.gen)
 	} else {
 		_ = os.Remove(s.note)
 	}
