@@ -108,6 +108,7 @@ exit $rc
 
   # The helper runs in your session, as Steam does, and starts when you sign in.
   $cmd = '"' + $exe + '" --log "' + $log + '"'
+  if (-not (Test-Path $run)) { New-Item -Path $run -Force | Out-Null } # a new account has none yet
   New-ItemProperty -Path $run -Name $name -Value $cmd -PropertyType String -Force | Out-Null
   Start-Process -FilePath $exe -ArgumentList ('--log "' + $log + '"') -WorkingDirectory $dir
   Start-Sleep 2
