@@ -60,6 +60,9 @@ main() {
   else
     say "TailRemote isn't installed yet. The helper works beside it: get it from https://tailremote.com"
   fi
+  if [ ! -x /usr/bin/tailscale ] && [ ! -x /usr/local/bin/tailscale ] && [ -x /snap/bin/tailscale ]; then
+    say "Your Tailscale is the snap version, which TailRemote can't use. Replace it with https://tailscale.com/download, or use TailRemote's Direct Network at home."
+  fi
   case "$(uname -m)" in
     x86_64) ARCH=amd64 ;;
     aarch64|arm64) ARCH=arm64 ;;

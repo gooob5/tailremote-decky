@@ -124,7 +124,10 @@ jobs:
         working-directory: pc
         env:
           TR_REAL: '1'
-        run: go test -count=1 -v -run TestRealPads ./...
+        shell: bash
+        run: |
+          go test -count=1 -v -run TestRealPads ./... 2>&1 | tee t.txt
+          [ "${PIPESTATUS[0]}" = 0 ] || { echo "::error::$(tail -30 t.txt | sed ':a;N;$!ba;s/\r//g;s/\n/%0A/g')"; exit 1; }
       - name: Remove it
         shell: powershell
         run: |
