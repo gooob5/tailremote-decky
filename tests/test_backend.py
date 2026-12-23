@@ -154,7 +154,7 @@ class FakePC(BaseHTTPRequestHandler):
     def do_GET(self):
         pc = self.server.pc
         if self.path == "/api/status":
-            if self.headers.get("Cookie") != "tr_auth=ABC123":
+            if "tr_direct=ABC123" not in str(self.headers.get("Cookie")).split("; "):  # as Windows names it
                 return self.answer(401, {"error": "x"})
             return self.answer(200, {"name": "GAMER", "platform": "windows", "lan": [{"mac": "00:11:22:33:44:55", "ip": "10.0.0.9"}, {"mac": "AA:bb:22:33:44:55", "ip": "127.0.0.1"}]})
         if self.headers.get("X-TailRemote-Deck") != "1" or self.headers.get("Authorization") != "TailRemote ABC123":

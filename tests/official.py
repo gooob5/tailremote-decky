@@ -49,7 +49,7 @@ check("the address with its code is understood", bool(code and ip and port), (le
 check("a wrong code is refused", M._probe_direct({"ip": ip, "port": port, "code": "WRONG2"}) == "code")
 def raw(timeout=20):
     t = time.monotonic()
-    q = urllib.request.Request(f"http://{ip}:{port}/api/status", headers={"Cookie": "tr_auth=" + code})
+    q = urllib.request.Request(f"http://{ip}:{port}/api/status", headers={"Cookie": T.code_cookie(code)})
     try:
         with urllib.request.urlopen(q, timeout=timeout) as a:
             says = f"{a.status}, {len(a.read())} bytes"

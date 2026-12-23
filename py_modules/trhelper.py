@@ -113,11 +113,15 @@ def clean_code(code):
         s = s.replace("-", "").upper().replace("O", "0").replace("I", "1").replace("L", "1")
     return (s if re.fullmatch(r"[A-Za-z0-9_.~-]{4,64}", s) else ""), ip, port
 
+def code_cookie(code):
+    """The code as a browser keeps it: TailRemote names it one way on Linux, another on Windows and macOS."""
+    return f"tr_auth={code}; tr_direct={code}"
+
 def direct_status(ip, port, code, timeout=3):
     """TailRemote's status with that code. None: not there; "code": it doesn't take the code."""
     try:
         c = http.client.HTTPConnection(ip, port, timeout=timeout)
-        c.request("GET", "/api/status", headers={"Cookie": "tr_auth=" + code})
+        c.request("GET", "/api/status", headers={"Cookie": code_cookie(code)})
         r = c.getresponse()
         b = r.read(200_000)
         c.close()

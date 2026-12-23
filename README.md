@@ -82,6 +82,7 @@ To update, run the same line again or install from the same address.
 | --- | --- |
 | No PC found | TailRemote must be running on the PC. Both must be signed in to the same Tailscale account, or be on the same network with Direct Network on. |
 | No PC found, and the PC runs Ubuntu | TailRemote can't use the snap version of Tailscale (`snap list` shows it). Install Tailscale from [its own page](https://tailscale.com/download/linux) instead. |
+| The game or Big Picture isn't in the picture | The PC has several screens, and it opened on another. While streaming, choose it in the plugin's menu under **Stream**. |
 | "Desktop only" beside the PC | The helper isn't installed or can't be reached: run its line again. |
 | No controls in games | Run the helper's line again and say yes to controllers. |
 | No Stream button | Steam must run on the PC with the same Steam account, with Remote Play turned on in its settings. |

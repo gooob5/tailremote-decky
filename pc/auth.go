@@ -147,7 +147,8 @@ func (a *auth) askTailRemote(code string) bool {
 		return false
 	}
 	defer res.Body.Close()
-	return res.StatusCode == 200 && strings.Contains(res.Header.Get("Set-Cookie"), "tr_auth=")
+	c0 := res.Header.Get("Set-Cookie") // named tr_auth on Linux, tr_direct on Windows
+	return res.StatusCode == 200 && (strings.HasPrefix(c0, "tr_auth=") || strings.HasPrefix(c0, "tr_direct="))
 }
 
 func tailscale(args ...string) ([]byte, error) {

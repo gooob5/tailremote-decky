@@ -44,7 +44,7 @@ def direct():
     for d in known if isinstance(known, list) else []:
         try:
             base = f"http://{d['ip']}:{int(d['port'])}"
-            r = urllib.request.Request(base + "/api/status", headers={"Cookie": "tr_auth=" + d["code"]})
+            r = urllib.request.Request(base + "/api/status", headers={"Cookie": "tr_auth={0}; tr_direct={0}".format(d["code"])})
             with urllib.request.urlopen(r, timeout=3) as a: st = json.loads(a.read(200000))
             out.append({"name": d["name"], "dns": d["key"], "desc": f"{d['ip']}, on this network", "os": st.get("platform", ""), "url": f"{base}/t/{d['code']}",
                         "bigpicture": helper(d["ip"], d["code"])})
