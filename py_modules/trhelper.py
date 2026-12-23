@@ -356,7 +356,7 @@ const undo=async()=>{const id=sessionStorage.getItem('tr.made');sessionStorage.r
  const opt=(m,b)=>({method:m,keepalive:true,headers:{'Content-Type':'application/json'},body:b});
  if(id)await fetch('/api/displays/'+encodeURIComponent(id),opt('DELETE')).catch(()=>{});
  else if(made==='match')await fetch('/api/displays/'+encodeURIComponent(cur())+'/mode',opt('POST',JSON.stringify({restore:true,sessionID:sid()}))).catch(()=>{})};
-// Louder than the PC sends it: through a limiter, so that peaks aren't cut off. Only above 100%, as it
+// Louder than the PC sends it: through a limiter, so that peaks aren't cut off. Only when more is asked for, as it
 // takes the sound out of the player and adds a few milliseconds.
 const boost=g=>{const b=window.__trb,ms=v.srcObject,a=ms&&ms.getAudioTracks()[0];
  if(b&&(g<=1||!a||b.a!==a)){try{b.c.close()}catch(e){}window.__trb=null}

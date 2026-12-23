@@ -1,5 +1,5 @@
 """Finding the PC and setting the Deck up, without a Deck: python3 tests/test_backend.py"""
-import asyncio, json, os, stat, struct, subprocess, sys, tempfile, threading, time, types, unittest
+import shutil, asyncio, json, os, stat, struct, subprocess, sys, tempfile, threading, time, types, unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
@@ -279,6 +279,14 @@ class Direct(Base):
 
 
 class Parts(unittest.TestCase):
+    def test_page_scripts(self):
+        """What goes into the viewer page is whole, and JavaScript where node is there to say so."""
+        for js in (T.SHIM % '{"back": ""}', T.RECORDER, M.TASKHOOK, M.STATS, M.OVERLAY % "true", M.GAIN % 1.5):
+            self.assertNotIn("%(", js)
+            if shutil.which("node"):
+                r = subprocess.run(["node", "--check", "-"], input=js, capture_output=True, text=True)
+                self.assertEqual(r.returncode, 0, r.stderr[:400])
+
     def test_codes(self):
         self.assertEqual(T.clean_code(" ab-co iL "), ("ABC011", "", 0))
         self.assertEqual(T.clean_code("http://192.168.1.5:7444/t/ABC123"), ("ABC123", "192.168.1.5", 7444))

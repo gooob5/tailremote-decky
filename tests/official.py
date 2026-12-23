@@ -91,6 +91,26 @@ if chrome:
             check("and moves on", bool(until(lambda: M._eval(ws, n) > a, 15)), f"{a}, then {M._eval(ws, n)} frames")
             M._eval(ws, "trPanel.game('10',{state:'downloading',done:1,total:2}),1")
             check("a game's state reaches the page", (M._eval(ws, "trPanel.status()") or {}).get("gameState", {}).get("state") == "downloading")
+            M._eval(ws, M.TASKHOOK)
+            M._eval(ws, M.PROMPTHOOK)
+            g = {"state": "shaders", "step": {"task": "ShowEula", "waiting": True, "detail": ""}, "prompt": {"request": "ShowEula", "actionId": "3"}, "steam": {"ds": 1}}
+            M._eval(ws, f"trPanel.game('10',{json.dumps(g)}),1")
+            x = M._eval(ws, M.STATUS) or {}
+            check("Steam's steps and questions reach it", (x["task"] or {}).get("task") == "ShowEula" and (x["prompt"] or {}).get("actionId") == "3" and (x["steam"] or {}).get("ds") == 1 and (x["gs2"] or {}).get("state") == "shaders", x)
+            M._eval(ws, "document.getElementById('tr-skip').click(),1")
+            check("shaders can be skipped", M._eval(ws, "trPanel.game('10',{state:'launching'})") == 2 and not M._eval(ws, "!!document.getElementById('tr-skip')"))
+            M._eval(ws, "trPanel.game('10',{state:'running',onScreen:false}),1")
+            early = M._eval(ws, "trPanel.status().gameRunning")
+            M._eval(ws, "trPanel.game('10',{state:'running',onScreen:true}),1")
+            check("a game counts once it has a window", early is False and M._eval(ws, "trPanel.status().gameRunning") is True)
+            loud = until(lambda: M._eval(ws, "trPanel.setGain(2),(window.__trb||{c:{}}).c.state==='running'&&document.getElementById('screen').volume===0"), 8)
+            check("the sound can be made louder", bool(loud), M._eval(ws, "[document.getElementById('screen').srcObject.getAudioTracks().length,window.__trb?__trb.c.state:'none']"))
+            M._eval(ws, "trPanel.setGain(1),1")
+            check("and normal again", M._eval(ws, "!window.__trb&&document.getElementById('screen').volume===1"))
+            M._eval(ws, T.RECORDER)
+            time.sleep(4)
+            took = [l for l in M._eval(ws, "trRec.take()") if l.get("v")]
+            check("its numbers can be recorded", bool(took) and took[-1]["v"]["w"] > 0, took[-1:])
             screens = M._eval(ws, "trPanel.screens()") or []
             check("its screens are listed", sum(x["on"] for x in screens) == 1, [(x["w"], x["h"], x["on"]) for x in screens])
             other = next((x for x in screens if not x["on"]), None)
