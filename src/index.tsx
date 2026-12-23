@@ -34,7 +34,7 @@ const getStats = callable<[], Stats>("stats");
 const perfOverlay = callable<[boolean], boolean>("perf_overlay");
 const keepSkin = callable<[boolean], boolean>("keep_skin");
 const wakeHost = callable<[], { sent: boolean; online: boolean | null; error?: string }>("wake");
-const hostSettings = callable<[string, number], { name: string; label: string; mac: string; native: Record<string, string> }>("host");
+const hostSettings = callable<[string, number], { name: string; label: string; mac: string; native: Record<string, string>; dns: string; chosen: boolean; steam: boolean | null }>("host");
 const setHost = callable<[string, string], { ok: boolean; why?: string }>("set_host");
 const peekViewer = callable<[], any>("peek");
 const PERF = "tailremote.perf";
@@ -351,7 +351,7 @@ const shortcutRunning = () => {
 // the PC's Steam stops a launch for a EULA or a launch option: the host sends the details,
 // the Deck shows Steam's own streaming dialog (streamingStore, as Remote Play does), and the
 // answer Steam's dialog would send to the streaming host is caught and sent to the PC instead.
-const TR_VERSION = "1.15.0";
+const TR_VERSION = "1.17.0";
 const SWRAP = ["AcceptStreamingEULA", "StreamingSetLaunchOption", "StreamingContinueStreamGame", "CancelStreamGame", "StreamingCancelStreamGame", "StreamingSetCloudConflictResolution"];
 // the PC's cloud-save times from Steam's action details: any number field named like local/remote time.
 function cloudTimes(d: any): { local: number; remote: number } | null {
@@ -554,7 +554,7 @@ async function play(appid: string) {
   }
   if (!SHORTCUT && !findShortcut()) {
     log("play: no TailRemote shortcut in the library");
-    say("Add TailRemote to Steam as a non-Steam game named TailRemote first");
+    say("Open TailRemote in the quick menu and press Set up first");
     return;
   }
   busy = Date.now();
@@ -738,31 +738,181 @@ function installHooks(): () => void {
 }
 
 // The host PC: its Tailscale name and its Wake-on-LAN address (both learned when left blank).
-function HostSettings() {
-  const [h, setH] = useState<{ name: string; mac: string } | null>(null);
+// ---------- first set-up ----------
+type Setup = { launcher: boolean; chrome: boolean; running: string; exe: string; icon: string };
+const setupState = callable<[], Setup>("setup_state");
+const setupRun = callable<[], string>("setup_run");
+const setupArt = callable<[], Record<string, string>>("setup_art");
+
+// The TailRemote entry in the library, made through Steam itself: no restart needed.
+async function addShortcut(exe: string, icon: string) {
+  if (findShortcut()) return SHORTCUT;
+  const A = SteamClient.Apps;
+  const id = Number(await A.AddShortcut("TailRemote", `"${exe}"`, "", "")) >>> 0;
+  if (!id) throw new Error("Steam didn't add the library entry");
+  await sleep(1500); // Steam fills the new entry in first
+  A.SetShortcutName?.(id, "TailRemote");
+  A.SetShortcutExe?.(id, `"${exe}"`);
+  A.SetShortcutStartDir?.(id, `"${exe.replace(/[^/]*$/, "")}"`);
+  A.SetShortcutIcon?.(id, icon);
+  SHORTCUT = id;
+  localStorage.setItem(SHORTCUT_KEY, String(id));
+  const art = await setupArt().catch(() => ({}) as Record<string, string>);
+  (["grid_p", "hero", "logo", "grid_wide"] as const).forEach((k, type) => art[k] && A.SetCustomArtworkForApp?.(id, art[k], "png", type));
+  log(`setup: added TailRemote to the library (${id})`);
+  return id;
+}
+const inLibrary = () => {
+  const id = findShortcut();
+  return !!id && !!(window as any).appStore?.GetAppOverviewByAppID?.(id);
+};
+
+function FirstSetup({ onReady }: { onReady: (ready: boolean) => void }) {
+  const [s, setS] = useState<Setup | null>(null);
+  const [added, setAdded] = useState(inLibrary());
+  const [busy, setBusy] = useState(false);
+  const [why, setWhy] = useState("");
+  const look = () => setupState().then(setS).catch(() => {});
   useEffect(() => {
+    void look();
+  }, []);
+  useEffect(() => {
+    if (!busy && !s?.running) return;
+    const t = setInterval(look, 2000);
+    return () => clearInterval(t);
+  }, [busy, !!s?.running]);
+  const ready = !s || (s.launcher && s.chrome && added && !busy && !s.running);
+  useEffect(() => onReady(ready), [ready]);
+  if (!s || ready) return null;
+  const run = async () => {
+    setBusy(true);
+    setWhy("");
+    try {
+      const bad = await setupRun();
+      if (bad) return setWhy(bad);
+      await addShortcut(s.exe, s.icon);
+      setAdded(true);
+      say("TailRemote is ready");
+    } catch (e) {
+      log(`setup: ${e}`);
+      setWhy(`The library entry couldn't be added: ${e}`);
+    } finally {
+      await look();
+      setBusy(false);
+    }
+  };
+  const working = busy || !!s.running;
+  return (
+    <PanelSection title="Set up">
+      <PanelSectionRow>
+        <ButtonItem
+          layout="below"
+          disabled={working}
+          onClick={run}
+          description={why || (working ? "You can close this menu; it carries on." : `Adds TailRemote to your library${s.chrome ? "" : " and installs Google Chrome from Flathub, which shows the stream"}`)}
+        >
+          {working ? `${s.running || "Setting up"}...` : why ? "Try again" : "Set up TailRemote"}
+        </ButtonItem>
+      </PanelSectionRow>
+    </PanelSection>
+  );
+}
+
+// ---------- the PC ----------
+type Found = { dns: string; name: string; platform: string; steam: boolean; controller: boolean; mine: boolean };
+type Search = { problem: "" | "missing" | "login" | "stopped"; hosts: Found[]; dns: string; name: string; label: string };
+const findHosts = callable<[], Search>("find_hosts");
+const chooseHost = callable<[string], { ok: boolean; why?: string }>("use_host");
+const PROBLEM = {
+  missing: "Tailscale isn't installed on this Deck. It connects the Deck and your PC; the plugin's page has the steps.",
+  login: "Tailscale isn't signed in on this Deck. Sign in with the same account as on your PC.",
+  stopped: "Tailscale is off on this Deck. Turn it on to reach your PC.",
+};
+
+function HostSettings({ onHost }: { onHost: () => void }) {
+  const [h, setH] = useState<{ name: string; mac: string } | null>(null);
+  const [found, setFound] = useState<Search | null>(null);
+  const [looking, setLooking] = useState(false);
+  const [byHand, setByHand] = useState(false);
+  const load = () =>
     hostSettings(readLib().name || "", findShortcut())
-      .then((x) => setH({ name: x.name, mac: x.mac }))
+      .then((x) => {
+        setHostSettings(x);
+        setH({ name: x.name, mac: x.mac });
+        onHost();
+      })
       .catch(() => {});
+  const look = async () => {
+    setLooking(true);
+    setFound(await findHosts().catch(() => null));
+    setLooking(false);
+    await load();
+  };
+  useEffect(() => {
+    void load().then(look);
   }, []);
   if (!h) return null;
   const save = async () => {
     const r = await setHost(h.name, h.mac).catch(() => null);
     say(r?.ok ? "Saved" : r?.why || "Couldn't save");
+    if (r?.ok) await look();
   };
+  const hosts = found?.hosts || [];
+  const now = hosts.find((x) => x.dns === found?.dns);
+  const text = looking
+    ? "Looking for your PC..."
+    : found?.problem
+      ? PROBLEM[found.problem]
+      : now
+        ? now.steam
+          ? now.controller
+            ? "Ready to stream games"
+            : "Ready to stream games. For trackpads and gyro, run once on the PC: tailremote steam-setup"
+          : "Streams its desktop. Starting games needs TailRemote's Linux version with Steam"
+        : found?.name
+          ? `${found.label || found.name} isn't answering: it's off, asleep or TailRemote isn't running there`
+          : hosts.length
+            ? "Choose your PC"
+            : "No PC with TailRemote found. Install TailRemote on it, and sign in to the same Tailscale account there";
   return (
-    <PanelSection title="Host PC">
+    <PanelSection title="Your PC">
+      {hosts.length > 0 && (
+        <PanelSectionRow>
+          <DropdownItem
+            label="PC"
+            strDefaultLabel="Choose..."
+            rgOptions={hosts.map((x) => ({ data: x.dns, label: x.name + (x.steam ? "" : " (desktop only)") }))}
+            selectedOption={found?.dns}
+            onChange={async (o: any) => {
+              const r = await chooseHost(o.data).catch(() => null);
+              if (!r?.ok) say(r?.why || "Couldn't save");
+              await look();
+            }}
+          />
+        </PanelSectionRow>
+      )}
       <PanelSectionRow>
-        <TextField label="Tailscale name" value={h.name} onChange={(e: any) => setH({ ...h, name: e.target.value })} />
+        <Field focusable description={text} />
       </PanelSectionRow>
       <PanelSectionRow>
-        <TextField label="Wake-on-LAN address (blank: learned)" value={h.mac} onChange={(e: any) => setH({ ...h, mac: e.target.value })} />
+        <ButtonItem layout="below" disabled={looking} onClick={look}>Look again</ButtonItem>
       </PanelSectionRow>
       <PanelSectionRow>
-        <ButtonItem layout="below" onClick={save}>
-          Save
-        </ButtonItem>
+        <ToggleField label="Enter it by hand" checked={byHand} onChange={setByHand} />
       </PanelSectionRow>
+      {byHand && (
+        <>
+          <PanelSectionRow>
+            <TextField label="Tailscale name" value={h.name} onChange={(e: any) => setH({ ...h, name: e.target.value })} />
+          </PanelSectionRow>
+          <PanelSectionRow>
+            <TextField label="Wake-on-LAN address (blank: learned)" value={h.mac} onChange={(e: any) => setH({ ...h, mac: e.target.value })} />
+          </PanelSectionRow>
+          <PanelSectionRow>
+            <ButtonItem layout="below" onClick={save}>Save</ButtonItem>
+          </PanelSectionRow>
+        </>
+      )}
     </PanelSection>
   );
 }
@@ -908,6 +1058,8 @@ function Recording({ streaming }: { streaming: boolean }) {
 
 function Content() {
   const [st, setSt] = useState<Status>({ page: "none", connected: false, steam: false });
+  const [ready, setReady] = useState(true);
+  const [, redraw] = useState(0);
   useEffect(() => {
     let live = true;
     const tick = () => getStatus().then((s) => live && setSt(s)).catch(() => {});
@@ -940,14 +1092,16 @@ function Content() {
   const state = st.page === "viewer" ? (st.steam ? `Streaming ${host()} Big Picture` : `Streaming ${host()}`) : st.page === "picker" ? "Open, not streaming" : "Not running";
   return (
     <>
-      <PanelSection title={state}>
+      <FirstSetup onReady={setReady} />
+      {!ready && <HostSettings onHost={() => redraw((n) => n + 1)} />}
+      {ready && <PanelSection title={state}>
         <PanelSectionRow>
           <ButtonItem layout="below" onClick={() => connect(false)}>Connect to {host()}</ButtonItem>
         </PanelSectionRow>
         <PanelSectionRow>
           <ButtonItem layout="below" onClick={() => connect(true)}>Connect to {host()} Big Picture</ButtonItem>
         </PanelSectionRow>
-      </PanelSection>
+      </PanelSection>}
       <PanelSection title="Stream volume">
         <PanelSectionRow>
           <SliderField
@@ -1031,7 +1185,7 @@ function Content() {
           </PanelSectionRow>
         </PanelSection>
       )}
-      {st.page === "none" && <HostSettings />}
+      {ready && st.page === "none" && <HostSettings onHost={() => redraw((n) => n + 1)} />}
       {st.page !== "none" && (
         <PanelSection>
           <PanelSectionRow>

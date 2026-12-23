@@ -1,7 +1,7 @@
 #!/usr/bin/python3 -I
 """TailRemote picker: lists tailnet hosts answering on the viewer port, serves a
 controller-friendly menu on 127.0.0.1, and exits when the launcher stops it."""
-import json, os, socket, ssl, subprocess, sys, threading
+import json, os, shutil, ssl, subprocess, sys, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -12,35 +12,42 @@ def cfg():
     try: return json.load(open(CFG_PATH))
     except Exception: return {}
 
+def tailscale():
+    """Its command: Gaming Mode doesn't have every place it can be in PATH."""
+    for t in (shutil.which("tailscale"), "/usr/bin/tailscale", "/opt/tailscale/tailscale", os.path.expanduser("~/.local/bin/tailscale"),
+              "/var/lib/extensions/tailscale/usr/bin/tailscale"):
+        if t and os.access(t, os.X_OK): return t
+    return "tailscale"
+
 def probe(dns, port):
-    """True if a TLS handshake with a valid cert for `dns` works on port."""
+    """TailRemote's own status if it answers there (with a valid certificate for `dns`), else None."""
     try:
-        ctx = ssl.create_default_context()
-        with socket.create_connection((dns, port), timeout=2.5) as s:
-            with ctx.wrap_socket(s, server_hostname=dns):
-                return True
+        with urllib.request.urlopen(f"https://{dns}:{port}/api/status", timeout=3, context=ssl.create_default_context()) as r:
+            st = json.loads(r.read(200000))
+        return st if isinstance(st, dict) and st.get("platform") else None
     except Exception:
-        return False
+        return None
 
 def scan():
     c = cfg(); port = int(c.get("port", 7443)); alias = c.get("aliases", {}); bp = set(c.get("bigpicture_hosts", []))
     try:
-        st = json.loads(subprocess.run(["tailscale", "status", "--json"], capture_output=True, text=True, timeout=8).stdout)
+        st = json.loads(subprocess.run([tailscale(), "status", "--json"], capture_output=True, text=True, timeout=8).stdout)
     except Exception as e:
         return {"error": f"tailscale: {e}", "hosts": []}
     if st.get("BackendState") != "Running":
         return {"error": "Tailscale is not connected", "hosts": []}
-    peers = [p for p in st.get("Peer", {}).values() if p.get("Online") and p.get("DNSName")]
+    peers = [p for p in (st.get("Peer") or {}).values() if p.get("Online") and p.get("DNSName") and p.get("OS") not in ("iOS", "android", "tvOS")]
     def one(p):
         dns = p["DNSName"].rstrip(".")
-        if not probe(dns, port): return None
+        st = probe(dns, port)
+        if not st: return None
         short = dns.split(".")[0]
-        return {"name": alias.get(short, p.get("HostName") or short), "dns": dns, "os": p.get("OS", ""),
-                "url": f"https://{dns}:{port}", "bigpicture": short in bp}
+        return {"name": alias.get(short, st.get("name") or p.get("HostName") or short), "dns": dns, "os": p.get("OS", ""),
+                "url": f"https://{dns}:{port}", "bigpicture": short in bp or st.get("steam") is True}
     with ThreadPoolExecutor(16) as ex:
         hosts = [h for h in ex.map(one, peers) if h]
     hosts.sort(key=lambda h: h["name"].lower())
-    return {"hosts": hosts, "query": c.get("bigpicture_query", ""), "return_param": c.get("return_param", "")}
+    return {"hosts": hosts, "query": c.get("bigpicture_query", "mode=game&steam=1&res=deck"), "return_param": c.get("return_param", "return")}
 
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a): pass

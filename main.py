@@ -1,4 +1,4 @@
-import asyncio, base64, collections, fcntl, glob, json, os, shutil, socket, struct, subprocess, threading, time, urllib.request
+import asyncio, base64, collections, concurrent.futures, fcntl, glob, json, os, shutil, socket, struct, subprocess, threading, time, urllib.request
 import re
 import decky
 import logging, logging.handlers
@@ -31,7 +31,7 @@ LOG.addFilter(_HostName())
 
 
 class _RecLog(logging.Handler):
-    """The latest log lines, waiting to go into HCPC's recording of the stream."""
+    """The latest log lines, waiting to go into the PC's recording of the stream."""
     def __init__(self):
         super().__init__()
         self.lines = collections.deque(maxlen=900)
@@ -923,19 +923,20 @@ async def _send_limits(ws):
     v = _limits()
     return await asyncio.to_thread(_eval, ws, LIMITS % f"{v['fps']},{v['mbps']},{v['height']}")
 
-PICK = """(() => { const bp = %s;
- const all = [...document.querySelectorAll('body *')].filter((e) => {
-  const t = (e.textContent || '').trim().toLowerCase();
-  return t.startsWith('@HOST'.toLowerCase()) && (bp ? t.includes('big picture') : !t.includes('big picture')); });
- const leaf = all.filter((e) => !all.some((o) => o !== e && e.contains(o)));
- if (!leaf[0]) return false;
- (leaf[0].closest('button,a,[role=button],li,[tabindex]') || leaf[0]).click(); return true; })()"""
+# Chooses the PC in the picker's list: by its Tailscale address when that's known, else by the name it shows.
+# %s: the address, and whether to open Big Picture's entry.
+PICK = """(() => { if (typeof items === 'undefined' || typeof go !== 'function') return false;
+ const dns = %s, tag = %s ? '#bp' : ''; let i = dns ? items.findIndex((x) => x.key === dns + tag) : -1;
+ if (!dns) i = items.findIndex((x) => x.url && String(x.key).endsWith('#bp') === !!tag &&
+  String(x.title || '').trim().toLowerCase().startsWith('@HOST'.toLowerCase()));
+ if (i < 0) return false; sel = i; go(); return true; })()"""
 
-# The picker's Big Picture entry without steam=1: the PC's Steam stays as it is, the stream keeps
+# Big Picture's entry without steam=1: the PC's Steam stays as it is, the stream keeps
 # mode=game&res=deck (a display at the Deck's size and refresh rate).
 PICK_GAME = """(() => { if (typeof items === 'undefined' || typeof go !== 'function') return false;
- const bp = (x) => String(x.key || '').endsWith('#bp'), mine = (x) => String(x.key || '').toLowerCase().startsWith('@HOST'.toLowerCase());
- let i = items.findIndex((x) => bp(x) && mine(x)); if (i < 0) i = items.findIndex(bp); if (i < 0) return false;
+ const dns = %s, bp = (x) => String(x.key || '').endsWith('#bp');
+ let i = dns ? items.findIndex((x) => x.key === dns + '#bp') : items.findIndex((x) => bp(x) && String(x.key || '').toLowerCase().startsWith('@HOST'.toLowerCase()));
+ if (i < 0 && !dns) i = items.findIndex(bp); if (i < 0) return false;
  const it = items[i]; it.url = it.url.replace(/([?&])steam=[^&]*&?/, '$1').replace(/[?&]$/, '');
  sel = i; go(); return true; })()"""
 
@@ -1069,7 +1070,7 @@ LAUNCH = "(window.__trTask = null, window.__trBusy = null, window.__trPrompt = n
 PROMPTHOOK = "window.__trPromptHook?1:(window.__trPromptHook=1,window.addEventListener('tailremote-game-state',e=>{const d=e.detail||{};if(d.state==='prompt')window.__trPrompt=d}),2)"
 ANSWER = "window.trPanel && trPanel.send ? trPanel.send(%s) : false"
 # Questions the Steam Deck answers in its own Remote Play dialogs; others show the PC's screen.
-VERSION = "1.15.0"
+VERSION = "1.17.0"
 NATIVE = ("ShowEula", "ShowLaunchOption", "SynchronizingCloud")
 # A question Steam on the PC is waiting on: fades after 7 s, as it lies over the top of the question.
 ASK = "(()=>{let b=document.getElementById('tr-ask');if(!b){b=document.createElement('div');b.id='tr-ask';b.style.cssText='position:fixed;left:50%%;top:14px;transform:translateX(-50%%);z-index:2147483647;background:rgba(14,20,27,.94);color:#fff;font:500 17px Motiva Sans,Arial,sans-serif;padding:12px 18px;border-radius:6px;max-width:84%%;text-align:center;pointer-events:none;box-shadow:0 4px 18px rgba(0,0,0,.5);border-left:4px solid #1a9fff';document.body.appendChild(b)}b.textContent=%s;b.style.transition='opacity .6s';b.style.opacity=1;clearTimeout(b.__t);b.__t=setTimeout(()=>{b.style.opacity=0},7000);return 1})()"
@@ -1159,11 +1160,14 @@ STEAMUI = "document.getElementById('tr-steamui')?1:(()=>{const s=document.create
 # The host PC: its Tailscale name, the name shown on the Deck, and its network card's address
 # for Wake-on-LAN. Empty fields are learned: the name from Steam, the address while it's online.
 HOST_CFG = os.path.join(decky.DECKY_PLUGIN_SETTINGS_DIR, "host.json")
-HOST_DEFAULT = {"name": "", "label": "", "mac": ""}
+# dns: its full Tailscale address; auto: the plugin found it, nobody chose it; steam: it can start games
+# (None: not known). All three are filled in by the search below.
+HOST_DEFAULT = {"name": "", "label": "", "mac": "", "dns": "", "auto": False, "steam": None}
 
 def _host_cfg():
     try:
-        return {**HOST_DEFAULT, **json.load(open(HOST_CFG))}
+        with open(HOST_CFG) as f:
+            return {**HOST_DEFAULT, **json.load(f)}
     except Exception:
         return dict(HOST_DEFAULT)
 
@@ -1189,15 +1193,167 @@ def _tailscale():
             return t
     return None
 
-def _host_online():
-    """True/False from Tailscale's view of the PC, None when Tailscale can't say."""
+def _run_env():
+    """The environment for the Deck's own programs: Decky's bundled libraries must not reach them."""
+    env = {k: v for k, v in os.environ.items() if k not in ("LD_LIBRARY_PATH", "LD_PRELOAD")}
+    env.update(HOME=decky.DECKY_USER_HOME, XDG_RUNTIME_DIR=f"/run/user/{os.getuid()}",
+               DBUS_SESSION_BUS_ADDRESS=f"unix:path=/run/user/{os.getuid()}/bus")
+    return env
+
+def _ts_status():
+    """Tailscale's view of the network, and what's wrong with it: "" (fine), missing, login or stopped."""
     ts = _tailscale()
     if not ts:
-        return None
+        return {}, "missing"
     try:
-        j = json.loads(subprocess.run([ts, "status", "--json"], capture_output=True, timeout=5).stdout or b"{}")
+        j = json.loads(subprocess.run([ts, "status", "--json"], capture_output=True, timeout=5, env=_run_env()).stdout or b"{}")
     except Exception as e:
-        LOG.info("wake: tailscale status %s", e)
+        LOG.info("tailscale: status %s", e)
+        return {}, "stopped"
+    return j, {"Running": "", "NeedsLogin": "login", "NeedsMachineAuth": "login"}.get(j.get("BackendState"), "stopped")
+
+HOST_PORT = 7443
+
+def _probe(peer):
+    """What TailRemote says about itself on that machine, or None if it isn't there."""
+    dns = _dns(peer)
+    try:
+        with urllib.request.urlopen(f"https://{dns}:{HOST_PORT}/api/status", timeout=3, context=_ctx()) as r:
+            j = json.loads(r.read(200_000))
+    except Exception:
+        return None
+    if not isinstance(j, dict) or not j.get("platform"):
+        return None
+    name = str(j.get("name") or peer.get("HostName") or dns.split(".")[0])[:40]
+    return {"dns": dns, "name": name, "platform": str(j["platform"])[:20], "steam": j.get("steam") is True, "controller": j.get("steamDeck") is True}
+
+def _find_hosts():
+    """Every machine in the user's Tailscale network that runs TailRemote. mine: theirs, not one that
+    somebody shares with them; only those are ever chosen without asking."""
+    j, problem = _ts_status()
+    if problem:
+        return {"problem": problem, "hosts": []}
+    me, suffix = j.get("Self") or {}, str(j.get("MagicDNSSuffix") or "").lower()
+    peers = [p for p in (j.get("Peer") or {}).values() if p.get("Online") and _dns(p) and str(p.get("OS")) not in ("iOS", "android", "tvOS")]
+    with concurrent.futures.ThreadPoolExecutor(16) as ex:
+        found = list(ex.map(_probe, peers))
+    hosts = []
+    for p, h in zip(peers, found):
+        if h:
+            own = p.get("UserID") == me.get("UserID") or bool(p.get("Tags"))
+            hosts.append({**h, "mine": bool(own and suffix and h["dns"].endswith("." + suffix))})
+    hosts.sort(key=lambda h: (not h["steam"], h["name"].lower()))
+    return {"problem": "", "hosts": hosts}
+
+def _use_host(h, auto):
+    cfg = _host_cfg()
+    same = cfg["dns"] == h["dns"] or (not cfg["dns"] and cfg["name"] == h["dns"].split(".")[0])
+    _save_host_cfg(name=h["dns"].split(".")[0], dns=h["dns"], label=h["name"], steam=h["steam"], auto=auto, mac=cfg["mac"] if same else "")
+    LOG.info("host: %s (%s, games: %s)%s", h["name"], h["platform"], h["steam"], ", found by itself" if auto else "")
+
+def _choose_host(hosts):
+    """Settle on a PC without asking, when there's only one it can be. True if it's settled."""
+    cfg = _host_cfg()
+    now = next((h for h in hosts if h["dns"] == cfg["dns"]), None) if cfg["dns"] else \
+        next((h for h in hosts if cfg["name"] and h["dns"].split(".")[0] == cfg["name"]), None)
+    if now:
+        if (cfg["dns"], cfg["steam"]) != (now["dns"], now["steam"]):
+            _use_host(now, bool(cfg["auto"]))
+        if now["steam"] or not cfg["auto"]:
+            return True
+    elif cfg["name"]:
+        return True  # chosen before, and off or asleep now
+    mine = [h for h in hosts if h["mine"]]
+    games = [h for h in mine if h["steam"]]
+    label = (_host_label or "").strip().lower()
+    for some in ([h for h in games if h["name"].lower() == label], games, mine):
+        if len(some) == 1:
+            if not now or some[0]["dns"] != now["dns"]:
+                _use_host(some[0], True)
+            return True
+        if some:
+            return False  # several: the user picks one in the panel
+    return False
+
+def _host_dns():
+    """The PC's address as the picker lists it, "" if it isn't known."""
+    dns = _host_cfg()["dns"]
+    if dns:
+        return dns
+    j, _ = _ts_status()
+    peer = _peer(j)
+    return _dns(peer) if peer else ""
+
+
+# ---- set-up: the launcher, Google Chrome (it shows the stream) and, from the frontend, the library entry
+
+CLIENT = os.path.join(decky.DECKY_PLUGIN_DIR, "client")
+SHARE = os.path.join(decky.DECKY_USER_HOME, ".local/share/tailremote")
+LAUNCHER = os.path.join(decky.DECKY_USER_HOME, ".local/bin/tailremote")
+CHROME = "com.google.Chrome"
+FLATHUB = "https://dl.flathub.org/repo/flathub.flatpakrepo"
+_setup_step = ""  # what the set-up is doing now
+
+def _copy_client():
+    """The launcher's files, from the plugin's folder to the user's. Only what changed is written."""
+    files = [("tailremote", LAUNCHER, 0o755)] + [(f, os.path.join(SHARE, f), 0o644) for f in ("picker.py", "picker.html", "backhook.py")]
+    files += [("art/" + f, os.path.join(SHARE, "art", f), 0o644) for f in os.listdir(os.path.join(CLIENT, "art"))]
+    n = 0
+    for src, dst, mode in files:
+        with open(os.path.join(CLIENT, src), "rb") as f:
+            data = f.read()
+        try:
+            with open(dst, "rb") as f:
+                if f.read() == data and os.stat(dst).st_mode & 0o777 == mode:
+                    continue
+        except OSError:
+            pass
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        with open(dst + ".new", "wb") as f:
+            f.write(data)
+        os.chmod(dst + ".new", mode)
+        os.replace(dst + ".new", dst)
+        n += 1
+    return n
+
+def _flatpak(*args, timeout=20):
+    return subprocess.run(["flatpak", *args], capture_output=True, text=True, timeout=timeout, env=_run_env(), stdin=subprocess.DEVNULL)
+
+def _has_chrome():
+    try:
+        return _flatpak("info", CHROME).returncode == 0
+    except Exception as e:
+        LOG.info("setup: flatpak %s", e)
+        return False
+
+def _setup():
+    """Everything but the library entry. Safe to run again. Returns "" or what went wrong."""
+    global _setup_step
+    try:
+        _setup_step = "Copying the launcher"
+        _copy_client()
+        if not _has_chrome():
+            _setup_step = "Installing Google Chrome (a few minutes)"
+            LOG.info("setup: installing %s", CHROME)
+            _flatpak("remote-add", "--user", "--if-not-exists", "flathub", FLATHUB, timeout=60)
+            r = _flatpak("install", "--user", "-y", "--noninteractive", "flathub", CHROME, timeout=1800)
+            if not _has_chrome():
+                LOG.info("setup: Chrome: %s", (r.stderr or r.stdout)[-600:])
+                return "Google Chrome couldn't be installed. Check the Deck's internet connection and free space, then try again."
+        # Chrome may see the Deck's controls (its sandbox hides them otherwise).
+        _flatpak("override", "--user", "--device=all", "--filesystem=/run/udev:ro", CHROME)
+        LOG.info("setup: done")
+        return ""
+    except Exception as e:
+        LOG.info("setup: %s: %s", _setup_step, e)
+        return f"Set-up stopped at: {_setup_step}. Details are in the plugin's log."
+    finally:
+        _setup_step = ""
+
+def _host_online():
+    """True/False from Tailscale's view of the PC, None when Tailscale can't say."""
+    j, problem = _ts_status()
+    if problem:
         return None
     peer = _peer(j)
     if not peer:
@@ -1206,7 +1362,14 @@ def _host_online():
         _learn_mac(peer)
     return bool(peer.get("Online"))
 
+def _dns(peer):
+    return str(peer.get("DNSName") or "").rstrip(".").lower()
+
 def _peer(status):
+    dns = _host_cfg()["dns"]
+    for peer in (status.get("Peer") or {}).values():
+        if dns and _dns(peer) == dns:
+            return peer
     want = _host_name()
     for peer in (status.get("Peer") or {}).values():
         if str(peer.get("HostName", "")).lower() == want or str(peer.get("DNSName", "")).lower().startswith(want + "."):
@@ -1303,7 +1466,61 @@ class Plugin:
         if str(shortcut).isdigit() and int(shortcut):
             SHORTCUT = int(shortcut)
         cfg = _host_cfg()
-        return {"name": _host_name(), "label": host_label(), "mac": cfg["mac"], "native": cfg.get("native") or {}}
+        return {"name": _host_name(), "label": host_label(), "mac": cfg["mac"], "native": cfg.get("native") or {}, "dns": cfg["dns"], "chosen": bool(cfg["name"]), "steam": cfg["steam"]}
+
+    async def find_hosts(self):
+        """Look for PCs with TailRemote now, and settle on one if there's only one it can be."""
+        r = await asyncio.to_thread(_find_hosts)
+        if not r["problem"]:
+            _choose_host(r["hosts"])
+        cfg = _host_cfg()
+        return {**r, "dns": cfg["dns"], "name": cfg["name"], "label": host_label() if cfg["name"] else ""}
+
+    async def use_host(self, dns):
+        """The user picked this PC from the list."""
+        h = next((h for h in (await asyncio.to_thread(_find_hosts))["hosts"] if h["dns"] == str(dns)), None)
+        if not h:
+            return {"ok": False, "why": "That PC isn't answering any more."}
+        _use_host(h, False)
+        return {"ok": True}
+
+    async def setup_state(self):
+        """What the set-up still needs. running: the step it's at."""
+        return {"launcher": os.access(LAUNCHER, os.X_OK) and os.path.exists(os.path.join(SHARE, "picker.py")),
+                "chrome": await asyncio.to_thread(_has_chrome), "running": _setup_step, "exe": LAUNCHER, "icon": os.path.join(SHARE, "art/icon.png")}
+
+    async def setup_run(self):
+        if _setup_step:
+            return "The set-up is already running."
+        return await asyncio.to_thread(_setup)
+
+    async def setup_art(self):
+        """The library entry's own pictures."""
+        out = {}
+        for k in ("grid_p", "hero", "logo", "grid_wide"):
+            with open(os.path.join(CLIENT, "art", k + ".png"), "rb") as f:
+                out[k] = base64.b64encode(f.read()).decode()
+        return out
+
+    async def _find_loop(self):
+        """Until a PC is settled on, keep looking for it; the launcher's files follow the plugin's."""
+        try:
+            if os.path.exists(LAUNCHER) and os.path.isdir(CLIENT):
+                n = await asyncio.to_thread(_copy_client)
+                if n:
+                    LOG.info("setup: %s launcher files updated", n)
+        except Exception as e:
+            LOG.info("setup: update %s", e)
+        while True:
+            try:
+                cfg = _host_cfg()
+                if not cfg["name"] or not cfg["dns"] or (cfg["auto"] and not cfg["steam"]):
+                    r = await asyncio.to_thread(_find_hosts)
+                    if not r["problem"]:
+                        _choose_host(r["hosts"])
+            except Exception as e:
+                LOG.info("host: search %s", e)
+            await asyncio.sleep(60)
 
     async def set_host(self, name, mac):
         """Set the host's Tailscale name and Wake-on-LAN address ("" = learn it)."""
@@ -1312,7 +1529,10 @@ class Plugin:
             return {"ok": False, "why": "The name can have letters, digits, dots and dashes only."}
         if mac and (len(mac) != 17 or any(c not in "0123456789abcdef:" for c in mac)):
             return {"ok": False, "why": "The address looks like 01:23:45:67:89:ab."}
-        _save_host_cfg(name=name, mac=mac)
+        old = _host_cfg()
+        if name != old["name"]:
+            _save_host_cfg(name=name, dns=name if name.count(".") > 1 else "", label="", steam=None, auto=False)
+        _save_host_cfg(mac=mac)
         LOG.info("host settings: name %s, wake address %s", name or "(from Steam)", "set" if mac else "learned")
         return {"ok": True}
 
@@ -1328,7 +1548,7 @@ class Plugin:
             if p:
                 try:
                     await _send_limits(p["webSocketDebuggerUrl"])
-                    if await asyncio.to_thread(_eval, p["webSocketDebuggerUrl"], PICK % ("true" if big_picture else "false")):
+                    if await asyncio.to_thread(_eval, p["webSocketDebuggerUrl"], PICK % (json.dumps(await asyncio.to_thread(_host_dns)), "true" if big_picture else "false")):
                         LOG.info("pick: clicked the picker entry")
                         arrival = _Arrival(await _picked_url(p["webSocketDebuggerUrl"]))
                         self._pad_task = asyncio.create_task(self._pad_when_connected(arrival))
@@ -1372,6 +1592,8 @@ class Plugin:
         LOG.info("play: app %s (%s)", appid, art.get("name", ""))
         if not appid.isdigit():
             return {"ok": False, "why": "bad app id"}
+        if _host_cfg()["steam"] is False:
+            return {"ok": False, "why": "TailRemote on @HOST can't start games: that needs its Linux version. Connect to its desktop from the quick menu instead."}
         cover = json.dumps({k: art.get(k) or "" for k in ("hero", "logo", "name")})
         name = art.get("name") or "The game"
         t0 = time.monotonic()
@@ -1692,7 +1914,7 @@ class Plugin:
                     # Like Remote Play: the game starts through the PC's plain Steam (no Big Picture),
                     # on a display made at the Deck's resolution and refresh rate.
                     await _send_limits(p["webSocketDebuggerUrl"])
-                    picked = bool(await asyncio.to_thread(_eval, p["webSocketDebuggerUrl"], PICK_GAME))
+                    picked = bool(await asyncio.to_thread(_eval, p["webSocketDebuggerUrl"], PICK_GAME % json.dumps(await asyncio.to_thread(_host_dns))))
                     if picked:
                         arrival = _Arrival(await _picked_url(p["webSocketDebuggerUrl"]))
                         LOG.info("play: picked @HOST (game mode, no Big Picture)")
@@ -2068,12 +2290,12 @@ class Plugin:
             return False
 
     async def recording(self, value=None):
-        """Whether HCPC records the streams (it keeps the switch; this Deck remembers what it last set)."""
+        """Whether the PC records the streams (it keeps the switch; this Deck remembers what it last set)."""
         if value is not None:
             _save_host_cfg(record=bool(value))
             await self._rec_eval("window.trRec ? trRec.enable(%s) : false" % ("true" if value else "false"))
             LOG.info("recording streams: %s", "on" if value else "off")
-        return _host_cfg().get("record", True) is not False
+        return _host_cfg().get("record", False) is True
 
     async def mark_problem(self, text=""):
         """The user saw something wrong just now: a mark in the recording."""
@@ -2123,12 +2345,13 @@ class Plugin:
 
     async def _main(self):
         self._rec_task = asyncio.get_running_loop().create_task(self._rec_loop())
+        self._find_task = asyncio.get_running_loop().create_task(self._find_loop())
         LOG.info("backend %s loaded; TailRemote ports %s; tailscale %s, @HOST online %s", VERSION, _candidate_ports(), _tailscale(), _host_online())
 
     async def _unload(self):
-        t = getattr(self, "_rec_task", None)
-        if t:
-            t.cancel()
+        for t in (getattr(self, "_rec_task", None), getattr(self, "_find_task", None)):
+            if t:
+                t.cancel()
         DECK_JOURNAL.stop()
 
     async def clear_viewer(self):

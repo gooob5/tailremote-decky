@@ -1,0 +1,57 @@
+name: Build and release
+
+# Every push is built and tested. A tag vX.Y.Z also publishes a release with
+# TailRemote.zip (what Decky Loader installs), install-deck.sh and checksums.
+on:
+  push:
+    branches: [main]
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Build
+        run: |
+          npm ci
+          npm run build
+      - name: Test
+        run: |
+          python3 -m py_compile main.py client/*.py
+          python3 tests/test_backend.py
+          bash -n install-deck.sh client/tailremote
+      - name: Package
+        run: ./package.sh
+      - name: Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          [[ "v$(node -p 'require("./package.json").version')" == "$TAG" ]] || { echo "::error::tag $TAG isn't package.json's version"; exit 1; }
+          D="https://github.com/$GITHUB_REPOSITORY/releases/latest/download"
+          cat > notes.md <<EOF
+          ### Install or update
+
+          On the Deck, in a Desktop Mode terminal:
+
+          \`\`\`sh
+          curl -fsSL $D/install-deck.sh | bash
+          \`\`\`
+
+          Or in Gaming Mode: Decky settings > General > Developer mode on, then Developer > Install Plugin from URL:
+
+          \`\`\`
+          $D/TailRemote.zip
+          \`\`\`
+
+          Then open TailRemote in the quick menu and press **Set up TailRemote**. It finds your PC by itself. The PC needs [TailRemote for Linux](https://github.com/$GITHUB_REPOSITORY_OWNER/tailremote#quick-start). Details: [README](https://github.com/$GITHUB_REPOSITORY#readme).
+          EOF
+          gh release create "$TAG" out/* --title "TailRemote for Steam Deck $TAG" --notes-file notes.md --verify-tag --latest

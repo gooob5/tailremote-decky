@@ -40,11 +40,11 @@ const hostId = () => readLib().client || "";
 
 // The plugin's host settings (main.py): Steam's name for the PC, and games the PC starts itself,
 // outside Steam, by name -> the id its ~/.config/tailremote/native-apps gives them.
-let settings: { label: string; native: Record<string, string> } = { label: "", native: {} };
+let settings: { label: string; name: string; native: Record<string, string> } = { label: "", name: "", native: {} };
 export const setHostSettings = (h: any) => {
   const native: Record<string, string> = {};
   for (const [k, v] of Object.entries(h?.native || {})) if (/^\d{1,20}$/.test(String(v))) native[normName(k)] = "n" + v;
-  settings = { label: String(h?.label || ""), native };
+  settings = { label: String(h?.label || ""), name: String(h?.name || ""), native };
 };
 // The PC's name, as Steam shows it.
 export const host = () => readLib().name || settings.label || "your PC";
@@ -102,15 +102,15 @@ export const refreshHostLib = () => {
   libAt = Date.now();
   try {
     const apps: any[] = (window as any).appStore?.allApps || [];
-    let client = "";
-    let name = "";
+    // Steam may list several PCs: the one TailRemote is on, by name, else the first.
+    const pcs = new Map<string, string>();
+    for (const a of apps) for (const c of remote(a)) if (c.installed) pcs.set(String(c.clientid), String(c.client_name || ""));
+    const ours = [settings.label, settings.name].map(normName).filter(Boolean);
+    const [client, name] = [...pcs].find(([, n]) => ours.includes(normName(n))) || [...pcs][0] || ["", ""];
     const ids: Record<string, 1> = {};
     const sc: Record<string, string> = {};
     for (const a of apps) {
-      const r = remote(a).filter((c: any) => c.installed);
-      if (!r.length) continue;
-      client = client || String(r[0].clientid);
-      name = name || String(r[0].client_name || "");
+      if (!remote(a).some((c: any) => c.installed && String(c.clientid) === client)) continue;
       ids[String(a.appid)] = 1;
       // the PC's non-Steam games, by name, so the Deck's own entries of the same name can use them.
       if (isShortcut(a) && !(a.per_client_data || []).some((c: any) => String(c.clientid) === "0")) sc[normName(a.display_name)] = String(a.appid);

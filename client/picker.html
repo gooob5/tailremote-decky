@@ -8,7 +8,7 @@ h1{margin:0;padding:34px 48px 6px;font-size:46px;font-weight:900}h1 b{color:#40c
 .item{display:flex;align-items:center;gap:20px;padding:20px 26px;border-radius:16px;background:#ffffff0f;border:3px solid transparent}
 .item.sel{background:#40c4ff26;border-color:#40c4ff;transform:scale(1.015)}
 .item .t{font-size:28px;font-weight:700}.item .d{color:#9fb2cf;font-size:17px}.ic{font-size:34px;width:44px;text-align:center}
-.foot{position:fixed;left:0;right:0;bottom:0;padding:14px 48px;color:#9fb2cf;font-size:17px;background:#0008}
+.sub{white-space:pre-wrap}.foot{position:fixed;left:0;right:0;bottom:0;padding:14px 48px;color:#9fb2cf;font-size:17px;background:#0008}
 </style></head><body><h1>Tail<b>Remote</b></h1><div class="sub" id="sub">Looking for hosts…</div>
 <div id="list"></div><div class="foot">D-pad / stick: move &nbsp;·&nbsp; A: connect &nbsp;·&nbsp; Y: rescan &nbsp;·&nbsp; B: quit &nbsp;·&nbsp; In a stream: hold View+Menu to exit a stream</div>
 <script>
@@ -24,7 +24,7 @@ async function scan(){if(busy)return;busy=true;$("sub").textContent="Scanning ta
    if(h.bigpicture)items.push({key:h.dns+"#bp",icon:"🎮",title:h.name+" — Steam Big Picture",desc:query?"Connects and opens Big Picture":"Connects (Big Picture auto-start not available yet)",url:h.url+(query?(h.url.includes("?")?"&":"?")+query:"")})}
   items.push({key:"quit",icon:"⏻",title:"Quit",desc:"",quit:true});
   const k=items.findIndex(i=>i.key===prevKey);sel=k>=0?k:0;
-  $("sub").textContent=r.error?r.error:(r.hosts.length?r.hosts.length+" host(s) answering":"No TailRemote hosts answering. Rescanning…");}
+  $("sub").textContent=r.error?r.error:(r.hosts.length?r.hosts.length+" host(s) answering":"No PC with TailRemote is answering. Is it on, and signed in to Tailscale? Looking again…");}
  catch(e){$("sub").textContent="Picker error: "+e}
  busy=false;render()}
 async function go(){const it=items[sel];if(!it)return;if(it.quit){await fetch("/api/quit",{method:"POST"});return}
