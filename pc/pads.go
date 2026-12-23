@@ -266,6 +266,7 @@ const (
 )
 
 type inputHub struct {
+	tap       func([]byte) // sees the Deck's reports
 	openFirst func(haptic func([]byte), rumble rumbleFn) (firstPad, error)
 	openPad   func(n int, rumble rumbleFn) (xboxPad, error)
 
@@ -373,6 +374,9 @@ func (h *inputHub) message(t byte, p []byte) {
 	switch t {
 	case 'D':
 		if validDeck(p) {
+			if h.tap != nil {
+				h.tap(p)
+			}
 			h.fromDeck(p)
 		}
 	case 'P':

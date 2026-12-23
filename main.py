@@ -1181,7 +1181,7 @@ if(a.hero)d.style.backgroundImage='url('+a.hero+')';
 d.innerHTML='<div style="position:absolute;inset:0;background:rgba(10,16,24,.5)"></div><div style="position:relative;display:flex;flex-direction:column;align-items:center;width:100%;margin-top:4vh"><img id=trl style="max-width:34%;max-height:24vh;object-fit:contain"><div id=trn style="font-size:44px;font-weight:700;letter-spacing:1px"></div><div style="width:72%;height:2px;background:rgba(255,255,255,.6);margin:5vh 0 9vh"></div><div style="display:flex;align-items:center;gap:14px;font-size:22px;font-weight:500;text-shadow:0 1px 3px #000"><div class=trs></div><span id=trt>Starting launch...</span></div><div id=trbar style="display:none;width:40%;height:6px;margin-top:3vh;background:rgba(255,255,255,.25);border-radius:3px"><div id=trfill style="height:100%;width:0;background:#1a9fff;border-radius:3px"></div></div></div><style>.trs{width:20px;height:20px;border-radius:50%;border:3px dotted #fff;animation:trsp 1.1s linear infinite}@keyframes trsp{to{transform:rotate(360deg)}}</style>';
 const i=d.querySelector('#trl');if(a.logo){i.src=a.logo}else{i.remove();d.querySelector('#trn').textContent=a.name||''}
 (document.body||document.documentElement).appendChild(d);return 2}"""
-UNCOVER = "(()=>{const d=document.getElementById('tr-launch');if(d){d.style.opacity='0';setTimeout(()=>d.remove(),600)}const v=document.getElementById('screen');if(v)v.volume=window.__trg&&window.__trg.c.state==='running'?0:1;return 1})()"
+UNCOVER = "(()=>{const d=document.getElementById('tr-launch');if(d){d.style.opacity='0';setTimeout(()=>d.remove(),600)}const v=document.getElementById('screen');if(v)v.volume=window.__trb&&window.__trb.c.state==='running'?0:1;return 1})()"
 UNCOVER_QUIET = "(()=>{const d=document.getElementById('tr-launch');if(d){d.style.opacity='0';setTimeout(()=>d.remove(),600)}return 1})()"
 # Big Picture's start-up sound plays while the cover is up: keep the stream quiet until then.
 MUTE = "(()=>{const v=document.getElementById('screen');if(v)v.volume=0;return 1})()"
@@ -1207,12 +1207,13 @@ def _launch_id(appid, art):
     return str(int(appid) << 32 | 0x02000000) if art.get("shortcut") else appid
 
 
-LAUNCH = "(window.__trTask = null, window.__trBusy = null, window.__trPrompt = null, window.__trSteam = null, window.__trGS = null, trPanel.launchApp('%s', %s))"
+FRESH = "window.__trTask = null, window.__trBusy = null, window.__trPrompt = null, window.__trSteam = null, window.__trGS = null"
+LAUNCH = "(" + FRESH + ", trPanel.launchApp('%s', %s))"
 # Steam's question on the PC, with its details (EULAs, launch options), from a host with trsteam.py.
 PROMPTHOOK = "window.__trPromptHook?1:(window.__trPromptHook=1,window.addEventListener('tailremote-game-state',e=>{const d=e.detail||{};if(d.state==='prompt')window.__trPrompt=d}),2)"
 ANSWER = "window.trPanel && trPanel.send ? trPanel.send(%s) : false"
 # Questions the Steam Deck answers in its own Remote Play dialogs; others show the PC's screen.
-VERSION = "1.18.1"
+VERSION = "1.19.0"
 NATIVE = ("ShowEula", "ShowLaunchOption", "SynchronizingCloud")
 # A question Steam on the PC is waiting on: fades after 7 s, as it lies over the top of the question.
 ASK = "(()=>{let b=document.getElementById('tr-ask');if(!b){b=document.createElement('div');b.id='tr-ask';b.style.cssText='position:fixed;left:50%%;top:14px;transform:translateX(-50%%);z-index:2147483647;background:rgba(14,20,27,.94);color:#fff;font:500 17px Motiva Sans,Arial,sans-serif;padding:12px 18px;border-radius:6px;max-width:84%%;text-align:center;pointer-events:none;box-shadow:0 4px 18px rgba(0,0,0,.5);border-left:4px solid #1a9fff';document.body.appendChild(b)}b.textContent=%s;b.style.transition='opacity .6s';b.style.opacity=1;clearTimeout(b.__t);b.__t=setTimeout(()=>{b.style.opacity=0},7000);return 1})()"
@@ -1732,13 +1733,13 @@ class _Host:
 
     def launch(self, ws, app, force):
         """(started, why not)"""
-        code, j = self.helper.launch(app, force) if self.helper else (409, {"error": NO_HELPER})
+        code, j = self.helper.launch(app, force, _limits()["fps"]) if self.helper else (409, {"error": NO_HELPER})
         if code == 200:
             self.app, self.ran = str(app), False
-            _eval(ws, "trPanel.fresh(%s)" % json.dumps(self.app))
+            _eval(ws, FRESH + ",trPanel.fresh(%s)" % json.dumps(self.app))
             return True, ""
         if code == 409 and j.get("error") == "busy":
-            _eval(ws, "trPanel.fresh(%s),trPanel.game(%s,%s)" % (json.dumps(str(app)), json.dumps(str(app)), json.dumps({"state": "busy", "running": str((j.get("game") or {}).get("running") or "")})))
+            _eval(ws, FRESH + ",trPanel.fresh(%s),trPanel.game(%s,%s)" % (json.dumps(str(app)), json.dumps(str(app)), json.dumps({"state": "busy", "running": str((j.get("game") or {}).get("running") or "")})))
             return True, ""
         return False, str(j.get("error") or code) if code else ""
 
@@ -2399,7 +2400,8 @@ class Plugin:
                     if g and g.get("app") == HOST.app:
                         if g.get("state") == "running":
                             HOST.ran = True
-                        await asyncio.to_thread(_eval, ws, "trPanel.game(%s,%s)" % (json.dumps(HOST.app), json.dumps(g)))
+                        if await asyncio.to_thread(_eval, ws, "trPanel.game(%s,%s)" % (json.dumps(HOST.app), json.dumps(g))) == 2:
+                            LOG.info("helper: skip the shaders: %s", await asyncio.to_thread(HOST.helper.skip_shaders))
                         if g.get("state") == "ended" and HOST.ran:
                             LOG.info("helper: the game ended on @HOST")
                             await self.command("exit")
@@ -2432,7 +2434,10 @@ class Plugin:
                "kind": kind, "value": str(value)}
         ok = False
         try:
-            ok = bool(await asyncio.to_thread(_eval, self._prompt_ws, ANSWER % json.dumps(msg)))
+            if HOST.official:
+                ok = bool(HOST.helper) and await asyncio.to_thread(HOST.helper.answer, HOST.app, msg["action"], kind, value)
+            else:
+                ok = bool(await asyncio.to_thread(_eval, self._prompt_ws, ANSWER % json.dumps(msg)))
         except Exception as e:
             LOG.info("play: answer send %s", e)
         LOG.info("play: Deck answered %s: %s %s (sent %s)", p.get("request"), kind, value, ok)
@@ -2704,11 +2709,17 @@ class Plugin:
         v = _find(await asyncio.to_thread(_pages), True)
         if not v:
             return False
+        if HOST.official and HOST.app and HOST.helper and HOST.helper.info.get("recording") and cmd in ("exit", "closeGame", "leave"):
+            g = await asyncio.to_thread(HOST.helper.game) or {}
+            try:
+                await self._rec_send(v["webSocketDebuggerUrl"], "disconnect" if cmd == "exit" and g.get("state") == "running" else "exit")
+            except Exception as e:
+                LOG.info("recording: %s", e)
         if HOST.official and cmd == "guide":
             _DeckPad.guide_until = time.monotonic() + 0.15
             return DECKPAD.running()
         if HOST.official and cmd in ("closeGame", "closeHost"):
-            ok = bool(HOST.helper and HOST.app and await asyncio.to_thread(HOST.helper.close))
+            ok = bool(HOST.helper and HOST.app and await asyncio.to_thread(HOST.helper.close, cmd == "closeHost"))
             LOG.info("command %s: %s", cmd, ok)
             if cmd == "closeHost":
                 HOST.app = ""
@@ -2743,12 +2754,19 @@ class Plugin:
 
     async def recording(self, value=None):
         """Whether the PC records the streams (it keeps the switch; this Deck remembers what it last set)."""
+        if _host_cfg()["official"]:
+            # The helper on the PC records what it can see; None when there's none, or the PC can't.
+            h = HOST.helper or await asyncio.to_thread(self._helper_now)
+            if not h:
+                return None
+            j = await asyncio.to_thread(h.recording, (), **({} if value is None else {"on": bool(value)}))
+            if value is not None:
+                LOG.info("recording streams: %s", "on" if value else "off")
+            return j.get("recording")
         if value is not None:
             _save_host_cfg(record=bool(value))
             await self._rec_eval("window.trRec ? trRec.enable(%s) : false" % ("true" if value else "false"))
             LOG.info("recording streams: %s", "on" if value else "off")
-        if _host_cfg()["official"]:
-            return None  # the official TailRemote has no recordings
         return _host_cfg().get("record", False) is True
 
     async def mark_problem(self, text=""):
@@ -2756,6 +2774,25 @@ class Plugin:
         ok = bool(await self._rec_eval("window.trRec ? trRec.mark(%s) : false" % json.dumps(str(text)[:200])))
         LOG.info("recording: problem marked by the user%s", "" if ok else " (no stream page)")
         return ok
+
+    def _helper_now(self):
+        """The chosen PC's helper, with no stream open."""
+        cfg = _host_cfg()
+        d = cfg["direct"]
+        if not d and not _host_dns():
+            return None
+        h = trhelper.Helper(d["ip"], d["code"]) if d else trhelper.Helper(_host_dns())
+        return h if h.status() else None
+
+    async def _rec_send(self, ws, stop=""):
+        """The page's lines, and this Deck's own, to the helper."""
+        lines = await asyncio.to_thread(_eval, ws, "window.trRec&&trRec.take?trRec.take():[]")
+        n = list(REC_LOG.lines)[:100]
+        lines = (lines if isinstance(lines, list) else []) + [{"type": "rec", "t": int(time.time() * 1000), "k": "deck", "deck": await asyncio.to_thread(_sensors), "log": n}]
+        j = await asyncio.to_thread(HOST.helper.recording, lines, **({"stop": stop} if stop else {}))
+        if j.get("ok"):
+            for _ in n:
+                REC_LOG.lines.popleft()
 
     async def _rec_eval(self, js):
         v = _find(await asyncio.to_thread(_pages), True)
@@ -2785,8 +2822,15 @@ class Plugin:
                     old = (time.time() - 180) * 1000  # the launch, not the session before
                     while REC_LOG.lines and REC_LOG.lines[0][0] < old:
                         REC_LOG.lines.popleft()
-                    if want is not False:
+                    if want is not False or HOST.official:
                         await asyncio.to_thread(DECK_JOURNAL.start)
+                if HOST.official:
+                    v = _find(await asyncio.to_thread(_pages), True) if HOST.helper and HOST.app and HOST.helper.info.get("recording") else None
+                    if v:
+                        await asyncio.to_thread(_eval, v["webSocketDebuggerUrl"], TASKHOOK)
+                        await asyncio.to_thread(_eval, v["webSocketDebuggerUrl"], trhelper.RECORDER)
+                        await self._rec_send(v["webSocketDebuggerUrl"])
+                    continue
                 lines = list(REC_LOG.lines)[:100]
                 deck = await asyncio.to_thread(_sensors)
                 if await self._rec_eval("window.trRec ? trRec.push(%s) : false" % json.dumps({"k": "deck", "deck": deck, "log": lines})):

@@ -1,0 +1,323 @@
+{
+ "games": {
+  "1962700": {
+   "name": "Subnautica 2",
+   "ids": [
+    "1962700"
+   ],
+   "ignore": "LastCPU|LastGPU|LastRecommended|RunNumber|InstallGUID|Confirmed|DesiredScreen|Version|ResolutionScale",
+   "files": [
+    {
+     "path": "{user}/AppData/Local/Subnautica2/Saved/Config/Windows/GameUserSettings.ini",
+     "fmt": "ini",
+     "all": true,
+     "set": {
+      "/Script/Subnautica2.SN2SettingsLocal|ResolutionSizeX": "1280",
+      "/Script/Subnautica2.SN2SettingsLocal|ResolutionSizeY": "800",
+      "/Script/Subnautica2.SN2SettingsLocal|LastUserConfirmedResolutionSizeX": "1280",
+      "/Script/Subnautica2.SN2SettingsLocal|LastUserConfirmedResolutionSizeY": "800",
+      "/Script/Subnautica2.SN2SettingsLocal|FullscreenMode": "2",
+      "/Script/Subnautica2.SN2SettingsLocal|LastConfirmedFullscreenMode": "2",
+      "/Script/Subnautica2.SN2SettingsLocal|PreferredFullscreenMode": "2",
+      "/Script/Subnautica2.SN2SettingsLocal|FrameRateLimit": "60.000000",
+      "/Script/Subnautica2.SN2SettingsLocal|bUseVSync": "False",
+      "/Script/Subnautica2.SN2SettingsLocal|bUseDynamicResolution": "False",
+      "ScalabilityGroups|sg.ViewDistanceQuality": "2",
+      "ScalabilityGroups|sg.AntiAliasingQuality": "2",
+      "ScalabilityGroups|sg.ShadowQuality": "2",
+      "ScalabilityGroups|sg.GlobalIlluminationQuality": "2",
+      "ScalabilityGroups|sg.ReflectionQuality": "2",
+      "ScalabilityGroups|sg.PostProcessQuality": "2",
+      "ScalabilityGroups|sg.TextureQuality": "3",
+      "ScalabilityGroups|sg.EffectsQuality": "2",
+      "ScalabilityGroups|sg.FoliageQuality": "2",
+      "ScalabilityGroups|sg.ShadingQuality": "2",
+      "ScalabilityGroups|sg.LandscapeQuality": "2",
+      "/Script/Subnautica2.SN2SettingsLocal|UpscalingMethod": "U_DLSS",
+      "/Script/Subnautica2.SN2SettingsLocal|DLSSQualityMode": "4",
+      "/Script/Subnautica2.SN2SettingsLocal|ResolutionScaleDLSS": "0.667000"
+     },
+     "fixed": [
+      "/Script/Subnautica2.SN2SettingsLocal|ResolutionSizeX",
+      "/Script/Subnautica2.SN2SettingsLocal|ResolutionSizeY",
+      "/Script/Subnautica2.SN2SettingsLocal|LastUserConfirmedResolutionSizeX",
+      "/Script/Subnautica2.SN2SettingsLocal|LastUserConfirmedResolutionSizeY",
+      "/Script/Subnautica2.SN2SettingsLocal|FullscreenMode",
+      "/Script/Subnautica2.SN2SettingsLocal|LastConfirmedFullscreenMode",
+      "/Script/Subnautica2.SN2SettingsLocal|PreferredFullscreenMode",
+      "/Script/Subnautica2.SN2SettingsLocal|FrameRateLimit",
+      "/Script/Subnautica2.SN2SettingsLocal|bUseVSync",
+      "/Script/Subnautica2.SN2SettingsLocal|bUseDynamicResolution"
+     ]
+    }
+   ]
+  },
+  "2406770": {
+   "name": "Bodycam",
+   "ids": [
+    "2406770"
+   ],
+   "ignore": "LastCPU|LastGPU|LastRecommended|Confirmed|DesiredScreen|Version",
+   "files": [
+    {
+     "path": "{user}/AppData/Local/Bodycam/Saved/Config/Windows/GameUserSettings.ini",
+     "fmt": "ini",
+     "all": true,
+     "set": {
+      "/Script/Bodycam.CustomGameUserSettings|ResolutionSizeX": "1280",
+      "/Script/Bodycam.CustomGameUserSettings|ResolutionSizeY": "800",
+      "/Script/Bodycam.CustomGameUserSettings|LastUserConfirmedResolutionSizeX": "1280",
+      "/Script/Bodycam.CustomGameUserSettings|LastUserConfirmedResolutionSizeY": "800",
+      "/Script/Bodycam.CustomGameUserSettings|FullscreenMode": "2",
+      "/Script/Bodycam.CustomGameUserSettings|LastConfirmedFullscreenMode": "2",
+      "/Script/Bodycam.CustomGameUserSettings|PreferredFullscreenMode": "2",
+      "/Script/Bodycam.CustomGameUserSettings|FrameRateLimit": "60.000000",
+      "/Script/Bodycam.CustomGameUserSettings|bUseVSync": "False",
+      "/Script/Bodycam.CustomGameUserSettings|bUseDynamicResolution": "False",
+      "ScalabilityGroups|sg.ViewDistanceQuality": "2",
+      "ScalabilityGroups|sg.AntiAliasingQuality": "3",
+      "ScalabilityGroups|sg.ShadowQuality": "1",
+      "ScalabilityGroups|sg.GlobalIlluminationQuality": "2",
+      "ScalabilityGroups|sg.ReflectionQuality": "1",
+      "ScalabilityGroups|sg.PostProcessQuality": "3",
+      "ScalabilityGroups|sg.TextureQuality": "1",
+      "ScalabilityGroups|sg.EffectsQuality": "1",
+      "ScalabilityGroups|sg.FoliageQuality": "3",
+      "ScalabilityGroups|sg.ShadingQuality": "1",
+      "ScalabilityGroups|sg.LandscapeQuality": "3",
+      "ScalabilityGroups|sg.ResolutionQuality": "100"
+     },
+     "fixed": [
+      "/Script/Bodycam.CustomGameUserSettings|ResolutionSizeX",
+      "/Script/Bodycam.CustomGameUserSettings|ResolutionSizeY",
+      "/Script/Bodycam.CustomGameUserSettings|LastUserConfirmedResolutionSizeX",
+      "/Script/Bodycam.CustomGameUserSettings|LastUserConfirmedResolutionSizeY",
+      "/Script/Bodycam.CustomGameUserSettings|FullscreenMode",
+      "/Script/Bodycam.CustomGameUserSettings|LastConfirmedFullscreenMode",
+      "/Script/Bodycam.CustomGameUserSettings|PreferredFullscreenMode",
+      "/Script/Bodycam.CustomGameUserSettings|FrameRateLimit",
+      "/Script/Bodycam.CustomGameUserSettings|bUseVSync",
+      "/Script/Bodycam.CustomGameUserSettings|bUseDynamicResolution"
+     ]
+    }
+   ]
+  },
+  "1966720": {
+   "name": "Lethal Company",
+   "ids": [
+    "1966720"
+   ],
+   "files": [
+    {
+     "path": "{pfx}/user.reg",
+     "fmt": "reg",
+     "set": {
+      "Software\\\\ZeekerssRBLX\\\\Lethal Company|Screenmanager Fullscreen mode_h3630240806": "dword:00000003",
+      "Software\\\\ZeekerssRBLX\\\\Lethal Company|Screenmanager Resolution Use Native_h1405027254": "dword:00000000",
+      "Software\\\\ZeekerssRBLX\\\\Lethal Company|Screenmanager Resolution Width_h182942802": "dword:00000500",
+      "Software\\\\ZeekerssRBLX\\\\Lethal Company|Screenmanager Resolution Height_h2627697771": "dword:00000320"
+     },
+     "fixed": [
+      "Software\\\\ZeekerssRBLX\\\\Lethal Company|Screenmanager Fullscreen mode_h3630240806",
+      "Software\\\\ZeekerssRBLX\\\\Lethal Company|Screenmanager Resolution Use Native_h1405027254",
+      "Software\\\\ZeekerssRBLX\\\\Lethal Company|Screenmanager Resolution Width_h182942802",
+      "Software\\\\ZeekerssRBLX\\\\Lethal Company|Screenmanager Resolution Height_h2627697771"
+     ]
+    },
+    {
+     "path": "{user}/AppData/LocalLow/ZeekerssRBLX/Lethal Company/LCGeneralSaveData",
+     "fmt": "es3",
+     "set": {
+      "ScreenMode": "3"
+     },
+     "fixed": [
+      "ScreenMode"
+     ]
+    }
+   ]
+  },
+  "3241660": {
+   "name": "R.E.P.O.",
+   "ids": [
+    "3241660"
+   ],
+   "files": [
+    {
+     "path": "{pfx}/user.reg",
+     "fmt": "reg",
+     "set": {
+      "Software\\\\semiwork\\\\REPO|Screenmanager Fullscreen mode_h3630240806": "dword:00000003",
+      "Software\\\\semiwork\\\\REPO|Screenmanager Resolution Use Native_h1405027254": "dword:00000000",
+      "Software\\\\semiwork\\\\REPO|Screenmanager Resolution Width_h182942802": "dword:00000500",
+      "Software\\\\semiwork\\\\REPO|Screenmanager Resolution Height_h2627697771": "dword:00000320"
+     },
+     "fixed": [
+      "Software\\\\semiwork\\\\REPO|Screenmanager Fullscreen mode_h3630240806",
+      "Software\\\\semiwork\\\\REPO|Screenmanager Resolution Use Native_h1405027254",
+      "Software\\\\semiwork\\\\REPO|Screenmanager Resolution Width_h182942802",
+      "Software\\\\semiwork\\\\REPO|Screenmanager Resolution Height_h2627697771"
+     ]
+    }
+   ]
+  },
+  "3892270": {
+   "name": "Gamble With Your Friends",
+   "ids": [
+    "3892270"
+   ],
+   "files": [
+    {
+     "path": "{pfx}/user.reg",
+     "fmt": "reg",
+     "set": {
+      "Software\\\\TENSTACK\\\\Gamble With Your Friends|Screenmanager Fullscreen mode_h3630240806": "dword:00000003",
+      "Software\\\\TENSTACK\\\\Gamble With Your Friends|Screenmanager Resolution Use Native_h1405027254": "dword:00000000",
+      "Software\\\\TENSTACK\\\\Gamble With Your Friends|Screenmanager Resolution Width_h182942802": "dword:00000500",
+      "Software\\\\TENSTACK\\\\Gamble With Your Friends|Screenmanager Resolution Height_h2627697771": "dword:00000320"
+     },
+     "fixed": [
+      "Software\\\\TENSTACK\\\\Gamble With Your Friends|Screenmanager Fullscreen mode_h3630240806",
+      "Software\\\\TENSTACK\\\\Gamble With Your Friends|Screenmanager Resolution Use Native_h1405027254",
+      "Software\\\\TENSTACK\\\\Gamble With Your Friends|Screenmanager Resolution Width_h182942802",
+      "Software\\\\TENSTACK\\\\Gamble With Your Friends|Screenmanager Resolution Height_h2627697771"
+     ]
+    }
+   ]
+  },
+  "5711280": {
+   "name": "Vampire Party",
+   "ids": [
+    "5711280"
+   ],
+   "files": [
+    {
+     "path": "{pfx}/user.reg",
+     "fmt": "reg",
+     "set": {
+      "Software\\\\poncle\\\\Vampire Party|Screenmanager Fullscreen mode_h3630240806": "dword:00000003",
+      "Software\\\\poncle\\\\Vampire Party|Screenmanager Resolution Use Native_h1405027254": "dword:00000000",
+      "Software\\\\poncle\\\\Vampire Party|Screenmanager Resolution Width_h182942802": "dword:00000500",
+      "Software\\\\poncle\\\\Vampire Party|Screenmanager Resolution Height_h2627697771": "dword:00000320"
+     },
+     "fixed": [
+      "Software\\\\poncle\\\\Vampire Party|Screenmanager Fullscreen mode_h3630240806",
+      "Software\\\\poncle\\\\Vampire Party|Screenmanager Resolution Use Native_h1405027254",
+      "Software\\\\poncle\\\\Vampire Party|Screenmanager Resolution Width_h182942802",
+      "Software\\\\poncle\\\\Vampire Party|Screenmanager Resolution Height_h2627697771"
+     ]
+    }
+   ]
+  },
+  "236390": {
+   "name": "War Thunder",
+   "ids": [
+    "236390"
+   ],
+   "ignore": "^debug|lastClipSize",
+   "files": [
+    {
+     "path": "{common}/War Thunder/config.blk",
+     "fmt": "blk",
+     "all": true,
+     "set": {
+      "video.resolution:t": "\"1280 x 800\"",
+      "video.mode:t": "\"windowed\"",
+      "video.windowed:b": "yes",
+      "video.fpsLimit:i": "60",
+      "video.vsync:b": "no",
+      "video.antialiasing_mode:t": "\"dlss\"",
+      "video.antialiasing_upscaling:t": "\"native\""
+     },
+     "fixed": [
+      "video.resolution:t",
+      "video.mode:t",
+      "video.windowed:b",
+      "video.fpsLimit:i",
+      "video.vsync:b"
+     ]
+    }
+   ]
+  },
+  "252950": {
+   "name": "Rocket League",
+   "ids": [
+    "3247792539"
+   ],
+   "files": [
+    {
+     "path": "~/.local/share/epic-steam/252950/pfx/drive_c/users/steamuser/Documents/My Games/Rocket League/TAGame/Config/TASystemSettings.ini",
+     "fmt": "ini",
+     "set": {
+      "SystemSettings|ResX": "1280",
+      "SystemSettings|ResY": "800",
+      "SystemSettings|Fullscreen": "False",
+      "SystemSettings|Borderless": "False",
+      "SystemSettings|UseVsync": "False",
+      "SystemSettings|CustomFPS": "60",
+      "SystemSettings|MaxAnisotropy": "16"
+     },
+     "fixed": [
+      "SystemSettings|ResX",
+      "SystemSettings|ResY",
+      "SystemSettings|Fullscreen",
+      "SystemSettings|Borderless",
+      "SystemSettings|UseVsync",
+      "SystemSettings|CustomFPS"
+     ]
+    }
+   ]
+  },
+  "fortnite": {
+   "name": "Fortnite",
+   "ids": [
+    "4241412702"
+   ],
+   "files": [
+    {
+     "path": "~/.local/share/com.epicgames.eglv2/compat/compatdata/Fortnite/pfx/drive_c/users/steamuser/AppData/Local/FortniteGame/Saved/Config/WindowsClient/GameUserSettings.ini",
+     "fmt": "ini",
+     "set": {
+      "/Script/FortniteGame.FortGameUserSettings|ResolutionSizeX": "1280",
+      "/Script/FortniteGame.FortGameUserSettings|ResolutionSizeY": "800",
+      "/Script/FortniteGame.FortGameUserSettings|FullscreenMode": "2",
+      "/Script/FortniteGame.FortGameUserSettings|PreferredFullscreenMode": "2",
+      "/Script/FortniteGame.FortGameUserSettings|FrameRateLimit": "60.000000",
+      "/Script/FortniteGame.FortGameUserSettings|FrontendFrameRateLimit": "60",
+      "/Script/FortniteGame.FortGameUserSettings|bUseVSync": "False",
+      "/Script/FortniteGame.FortGameUserSettings|bUseDynamicResolution": "False",
+      "/Script/FortniteGame.FortGameUserSettings|DLSSQuality": "0"
+     },
+     "fixed": [
+      "/Script/FortniteGame.FortGameUserSettings|ResolutionSizeX",
+      "/Script/FortniteGame.FortGameUserSettings|ResolutionSizeY",
+      "/Script/FortniteGame.FortGameUserSettings|FullscreenMode",
+      "/Script/FortniteGame.FortGameUserSettings|PreferredFullscreenMode",
+      "/Script/FortniteGame.FortGameUserSettings|FrameRateLimit",
+      "/Script/FortniteGame.FortGameUserSettings|FrontendFrameRateLimit",
+      "/Script/FortniteGame.FortGameUserSettings|bUseVSync",
+      "/Script/FortniteGame.FortGameUserSettings|bUseDynamicResolution"
+     ]
+    }
+   ]
+  },
+  "sober": {
+   "name": "Sober (Roblox)",
+   "ids": [
+    "9000000000000000001"
+   ],
+   "files": [
+    {
+     "path": "~/.var/app/org.vinegarhq.Sober/data/sober/appData/GlobalBasicSettings_13.xml",
+     "fmt": "roblox",
+     "set": {
+      "FramerateCap": "60",
+      "GraphicsQualityLevel": "21"
+     },
+     "fixed": [
+      "FramerateCap"
+     ]
+    }
+   ]
+  }
+ }
+}

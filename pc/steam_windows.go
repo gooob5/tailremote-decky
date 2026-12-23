@@ -24,7 +24,7 @@ var (
 	pIsVisible     = user32.NewProc("IsWindowVisible")
 )
 
-type windowsSteam struct{}
+type windowsSteam struct{ plainOS }
 
 func osSteam() steamOS { return windowsSteam{} }
 

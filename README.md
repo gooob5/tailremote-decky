@@ -5,7 +5,7 @@ A [Decky Loader](https://decky.xyz) plugin that puts [TailRemote](https://tailre
 - Games installed on your PC get Steam's Stream button, as with Remote Play. Games installed on the Deck keep Play as the first choice.
 - The Deck finds your PC by itself. A sleeping PC is woken when it's on the same network and has Wake-on-LAN on.
 - Games get the Deck's controls and any other controller connected to it. On Linux PCs they see a real Steam Deck, with trackpads, gyro and back buttons.
-- Exit closes the game on the PC.
+- Exit closes the game on the PC. A game that was already running there when you joined stays open.
 
 TailRemote also has [apps of its own](https://tailremote.com/apps), including one for the Steam Deck. This plugin is for playing from Steam's own pages in Gaming Mode.
 
@@ -92,15 +92,30 @@ The plugin's log is in `~/homebrew/logs/TailRemote`. The helper's: `journalctl -
 
 To remove the helper: `curl -fsSL https://github.com/gooob5/tailremote-decky/releases/latest/download/install-linux.sh | bash -s -- --uninstall`, or in PowerShell `$env:TAILREMOTE_HELPER = 'uninstall'` and then its line.
 
-## Ubuntu: the other way
+## Extras
 
-[This modified TailRemote](https://github.com/gooob5/tailremote) has the helper's work built in, for Ubuntu 24.04 and 26.04 and systems based on them. It also answers Steam's launch questions on the Deck, can stream at 30 FPS, and can record a stream's numbers to find out what went wrong. Use either it or the official one, not both.
+All optional, and off until you turn them on.
+
+**Steam's questions on the Deck.** Launch options, licence agreements and cloud conflicts are asked and answered on the Deck, instead of showing the PC's screen. This needs Steam's debugging port on the PC, the one Decky Loader uses on the Deck: create an empty file named `.cef-enable-remote-debugging` in the PC's Steam folder (on Linux `~/.steam/steam/`) and restart Steam. Any program running on the PC can then control Steam.
+
+**Game settings for the Deck** (Linux PCs). Some games can start with other settings when the Deck starts them, such as size and frame rate, and get the PC's own back when they end. What you change in the game while streaming is kept for the next stream. After the helper has run once:
+
+```sh
+mkdir -p ~/.config/tailremote && touch ~/.config/tailremote/profiles-on
+python3 ~/.local/share/tailremote-deck-helper/trprofile.py list   # the games, once one was started
+```
+
+Your own go in `~/.config/tailremote/profiles.json`, in the form of the `profiles.json` beside that tool.
+
+**Recordings** (Linux PCs with Python's numpy and Pillow). **Stream recording** in the plugin's menu keeps the numbers of each game stream on the PC: frame rate, network, controls, load and logs, without picture or sound. Afterwards, `python3 ~/.local/share/tailremote-deck-helper/trrec.py show` says what went wrong and when.
+
+**Apps without Steam** (Linux PCs). A line `<number> <absolute path> [arguments]` in `~/.config/tailremote/native-apps` lets the helper start an app itself.
 
 ## Privacy and safety
 
 The stream goes directly between your two machines. The plugin sends nothing anywhere else; it loads game pictures from Steam's servers. It never chooses a PC that somebody else shares with you.
 
-The helper listens on port 7446. Over Tailscale it answers only machines signed in as the PC's owner; over the home network, only with TailRemote's own code. It can start and close Steam games, open Big Picture and act as a controller, nothing else.
+The helper listens on port 7446. Over Tailscale it answers only machines signed in as the PC's owner; over the home network, only with TailRemote's own code. It can start and close games, answer Steam's launch questions, open Big Picture, act as a controller, and do the extras above when they're on.
 
 ## Build
 

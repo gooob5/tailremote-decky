@@ -351,7 +351,7 @@ const shortcutRunning = () => {
 // the PC's Steam stops a launch for a EULA or a launch option: the host sends the details,
 // the Deck shows Steam's own streaming dialog (streamingStore, as Remote Play does), and the
 // answer Steam's dialog would send to the streaming host is caught and sent to the PC instead.
-const TR_VERSION = "1.18.1";
+const TR_VERSION = "1.19.0";
 const SWRAP = ["AcceptStreamingEULA", "StreamingSetLaunchOption", "StreamingContinueStreamGame", "CancelStreamGame", "StreamingCancelStreamGame", "StreamingSetCloudConflictResolution"];
 // the PC's cloud-save times from Steam's action details: any number field named like local/remote time.
 function cloudTimes(d: any): { local: number; remote: number } | null {
@@ -1099,7 +1099,7 @@ function Recording({ streaming }: { streaming: boolean }) {
       <PanelSectionRow>
         <ToggleField
           label="Record streams"
-          description={`Games only, never the desktop. Kept on ${host()} to find problems afterwards`}
+          description={`Games only. Kept on ${host()} to find problems afterwards`}
           checked={on}
           onChange={(v: boolean) => {
             setOn(v);

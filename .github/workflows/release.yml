@@ -32,6 +32,9 @@ jobs:
         run: |
           python3 -m py_compile main.py py_modules/*.py client/*.py
           python3 tests/test_backend.py
+          python3 tests/test_profiles.py
+          pip install --quiet --break-system-packages numpy pillow
+          python3 tests/test_trrec.py
           bash -n install-deck.sh client/tailremote pc/install-linux.sh
           shellcheck -S warning install-deck.sh pc/*.sh package.sh
       - name: Test the helper

@@ -71,6 +71,11 @@ func main() {
 		log.Fatalf("listen: %v", err)
 	}
 	log.Printf("TailRemote Deck Helper %s on port %d (steam %v, controllers %q)", Version, *port, s.steam.found(), padSupport())
+	s.steam.recall()
+	s.steam.os.frames(0, "")
+	s.input.tap = s.steam.rec.pad
+	go s.steam.rec.state()                // looks once whether this PC can
+	go s.steam.os.settings("restore", "") // left over when this PC went off during a game
 	srv := &http.Server{Handler: s.handler(), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10}
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
@@ -83,7 +88,7 @@ func main() {
 
 func (s *server) status() map[string]any {
 	return map[string]any{"helper": Version, "name": s.name, "platform": runtime.GOOS, "steam": s.steam.found(),
-		"controllers": padSupport(), "game": s.steam.state()}
+		"controllers": padSupport(), "game": s.steam.state(), "recording": s.steam.rec.state()}
 }
 
 func reply(w http.ResponseWriter, code int, v any) {
@@ -100,11 +105,13 @@ func (s *server) handler() http.Handler {
 		var q struct {
 			App   string `json:"app"`
 			Force bool   `json:"force"`
+			FPS   int    `json:"fps"`
 		}
 		if json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&q) != nil || !validApp(q.App) {
 			reply(w, 400, map[string]any{"error": "bad app id"})
 			return
 		}
+		s.steam.setFrames(q.FPS)
 		if err := s.steam.launch(q.App, q.Force); err != nil {
 			log.Printf("launch %s: %v", q.App, err)
 			reply(w, 409, map[string]any{"error": err.Error(), "game": s.steam.state()})
@@ -113,7 +120,46 @@ func (s *server) handler() http.Handler {
 		reply(w, 200, map[string]any{"ok": true, "game": s.steam.state()})
 	})
 	mux.HandleFunc("POST /v1/close", func(w http.ResponseWriter, r *http.Request) {
-		reply(w, 200, map[string]any{"ok": true, "closing": s.steam.closeGames()})
+		var q struct {
+			Force bool `json:"force"`
+		}
+		_ = json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&q)
+		n, kept := s.steam.close(q.Force)
+		reply(w, 200, map[string]any{"ok": true, "closing": n, "kept": kept})
+	})
+	mux.HandleFunc("POST /v1/answer", func(w http.ResponseWriter, r *http.Request) {
+		var q answer
+		if json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&q) != nil || !q.valid() {
+			reply(w, 400, map[string]any{"error": "bad answer"})
+			return
+		}
+		if err := s.steam.answer(q); err != nil {
+			reply(w, 409, map[string]any{"error": err.Error()})
+			return
+		}
+		reply(w, 200, map[string]any{"ok": true})
+	})
+	mux.HandleFunc("POST /v1/recording", func(w http.ResponseWriter, r *http.Request) {
+		var q struct {
+			On    *bool             `json:"on"`
+			Lines []json.RawMessage `json:"lines"`
+			Stop  string            `json:"stop"`
+		}
+		if json.NewDecoder(io.LimitReader(r.Body, 4<<20)).Decode(&q) != nil {
+			reply(w, 400, map[string]any{"error": "bad request"})
+			return
+		}
+		if q.On != nil {
+			s.steam.rec.set(*q.On)
+		}
+		ok := s.steam.rec.lines(q.Lines)
+		if q.Stop != "" {
+			s.steam.rec.stop(map[bool]string{true: "exit", false: "disconnect"}[q.Stop == "exit"])
+		}
+		reply(w, 200, map[string]any{"ok": ok, "recording": s.steam.rec.state()})
+	})
+	mux.HandleFunc("POST /v1/skip-shaders", func(w http.ResponseWriter, r *http.Request) {
+		reply(w, 200, map[string]any{"ok": s.steam.skipShaders()})
 	})
 	mux.HandleFunc("POST /v1/bigpicture", func(w http.ResponseWriter, r *http.Request) {
 		var q struct {

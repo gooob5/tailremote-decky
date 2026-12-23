@@ -168,11 +168,26 @@ class Helper:
         j = self.status()
         return j.get("game") if j else None
 
-    def launch(self, app, force):
-        return self.call("POST", "/v1/launch", {"app": str(app), "force": bool(force)}, 8)
+    def launch(self, app, force, fps=0):
+        # Longer than the other calls: the PC may put the Deck's settings for the game in place first.
+        return self.call("POST", "/v1/launch", {"app": str(app), "force": bool(force), "fps": int(fps)}, 20)
 
-    def close(self):
-        return self.call("POST", "/v1/close", {}, 8)[0] == 200
+    def close(self, force=False):
+        """End the stream's game, or its launch. force: also one that was running before the Deck came."""
+        return self.call("POST", "/v1/close", {"force": bool(force)}, 8)[0] == 200
+
+    def answer(self, app, action, kind, value):
+        """Steam's question on the PC, answered here."""
+        return self.call("POST", "/v1/answer", {"app": str(app), "action": str(action), "kind": kind, "value": str(value)}, 15)[0] == 200
+
+    def recording(self, lines=(), **more):
+        """Lines for the PC's recording of the stream; on: its switch; stop: why the stream ends."""
+        code, j = self.call("POST", "/v1/recording", {"lines": list(lines), **more}, 6)
+        return j if code == 200 else {}
+
+    def skip_shaders(self):
+        code, j = self.call("POST", "/v1/skip-shaders", {}, 12)
+        return code == 200 and j.get("ok") is True
 
     def bigpicture(self, on):
         return self.call("POST", "/v1/bigpicture", {"open": bool(on)}, 8)[0] == 200
@@ -341,16 +356,52 @@ const undo=async()=>{const id=sessionStorage.getItem('tr.made');sessionStorage.r
  const opt=(m,b)=>({method:m,keepalive:true,headers:{'Content-Type':'application/json'},body:b});
  if(id)await fetch('/api/displays/'+encodeURIComponent(id),opt('DELETE')).catch(()=>{});
  else if(made==='match')await fetch('/api/displays/'+encodeURIComponent(cur())+'/mode',opt('POST',JSON.stringify({restore:true,sessionID:sid()}))).catch(()=>{})};
+// Louder than the PC sends it: through a limiter, so that peaks aren't cut off. Only above 100%, as it
+// takes the sound out of the player and adds a few milliseconds.
+const boost=g=>{const b=window.__trb,ms=v.srcObject,a=ms&&ms.getAudioTracks()[0];
+ if(b&&(g<=1||!a||b.a!==a)){try{b.c.close()}catch(e){}window.__trb=null}
+ if(g>1&&a&&!window.__trb)try{const c=new AudioContext({latencyHint:'interactive'}),n=c.createGain(),l=c.createDynamicsCompressor();
+  l.threshold.value=-3;l.knee.value=0;l.ratio.value=20;l.attack.value=.002;l.release.value=.1;
+  c.createMediaStreamSource(new MediaStream([a])).connect(n).connect(l).connect(c.destination);window.__trb={c,n,a};
+  c.onstatechange=()=>{if(window.__trb&&window.__trb.c===c)v.volume=c.state==='running'?0:1};c.resume().catch(()=>{})}catch(e){window.__trb=null}
+ if(window.__trb)window.__trb.n.gain.value=Math.min(4,g);v.volume=window.__trb&&window.__trb.c.state==='running'?0:1;return 1};
+// Steam's shaders can take minutes; the game also runs without them.
+const skip=on=>{let b=$('tr-skip');if(!on){b&&b.remove();return}if(b){document.body.appendChild(b);return}
+ b=document.createElement('button');b.id='tr-skip';b.textContent='Skip';b.style.cssText='position:fixed;left:50%%;bottom:7vh;transform:translateX(-50%%);z-index:2147483647;background:rgba(255,255,255,.16);color:#fff;border:0;border-radius:3px;font:500 20px Motiva Sans,Arial,sans-serif;padding:12px 44px';
+ b.onclick=()=>{S.skip=true;b.textContent='Skipping...';b.disabled=true};document.body.appendChild(b)};
+const tell=(k,d)=>{const j=d?JSON.stringify(d):'';if(j===(S[k]||''))return;S[k]=j;if(d)say({...d,state:k})};
 const say=d=>window.dispatchEvent(new CustomEvent('tailremote-game-state',{detail:d}));
 window.trPanel={official:true,send:()=>false,exit:async()=>{await Promise.race([undo(),new Promise(r=>setTimeout(r,1500))]);if(o.back)location.assign(o.back);else window.close()},
- guide:()=>false,closeGame:()=>false,launchApp:(app,force)=>false,fresh:app=>{S.app=app;S.last='';S.running=false;S.game=null;return 1},
+ guide:()=>false,closeGame:()=>false,launchApp:(app,force)=>false,fresh:app=>{Object.assign(S,{app,last:'',running:false,game:null,skip:false,task:'',prompt:'',steamSays:''});skip(false);return 1},
  // The PC's screens, and another one in this stream. The page is loaded again for it, as the viewer's own links do.
  screens:async()=>((await api('/api/status')).displays||[]).map(d=>({id:String(d.id),name:String(d.name||d.id),w:d.width,h:d.height,extra:!!d.isVirtual,main:!!d.primary,on:String(d.id)===cur()})),
  show:async id=>{if(id===cur())return 1;if(made==='match')await undo();sessionStorage.setItem('tr.picked','1');window.__trKeep=1;location.assign('/display/'+encodeURIComponent(id));return 1},
  streamSettings:()=>limits,setStreamSettings:x=>{Object.assign(limits,x);push();return limits},
  status:()=>({connected:up(),steam:S.steam,path:location.pathname,app:S.app,gameRunning:S.running,gameState:S.game,screen:screenSays}),
  // From the plugin: what the helper on the PC says about the game.
- game:(app,g)=>{S.app=app||'';if(!g)return 1;const st=g.state;S.running=st==='running';if(S.running)S.game=null;const d=JSON.stringify([st,g.done,g.total]);
-  if(d!==S.last){S.last=d;if(['downloading','not-installed','launching','busy'].includes(st)){S.game={state:st,done:g.done,total:g.total,running:g.running};say(S.game)}}return 1},
+ game:(app,g)=>{S.app=app||'';if(!g)return 1;const st=g.state;S.running=st==='running'&&g.onScreen!==false;if(S.running)S.game=null;
+  tell('task',g.step);tell('prompt',g.prompt);const v2=g.steam?JSON.stringify(g.steam):'';if(v2&&v2!==S.steamSays){S.steamSays=v2;say({...g.steam,state:'steam'})}skip(st==='shaders');const d=JSON.stringify([st,g.done,g.total]);
+  if(d!==S.last){S.last=d;if(['downloading','not-installed','launching','busy','shaders','not-started'].includes(st)){S.game={state:st,done:g.done,total:g.total,running:g.running};say(S.game)}}if(S.skip){S.skip=false;return 2}return 1},setGain:boost,
  big:on=>{S.steam=!!on;return 1}};
 return 2})(%s)"""
+
+
+# For the PC's recording of a stream: once a second what this Deck received, decoded and really showed. The
+# plugin fetches the lines (take) and sends them to the helper. Needs window.__trStats (main.TASKHOOK).
+RECORDER = r"""(()=>{if(window.trRec)return 1;const v=document.getElementById('screen');if(!v)return 0;
+const Q=[],push=l=>{Q.push({type:'rec',t:Date.now(),...l});if(Q.length>900)Q.shift();return true};
+let sh={n:0,max:0,slow:[],at:0,p:0,missed:0},last={};
+const frame=(now,m)=>{if(sh.at){const g=now-sh.at;if(g>sh.max)sh.max=g;if(g>34&&sh.slow.length<40)sh.slow.push([Date.now(),Math.round(g)]);const j=m.presentedFrames-sh.p-1;if(j>0)sh.missed+=j}
+ sh.n++;sh.at=now;sh.p=m.presentedFrames;v.requestVideoFrameCallback(frame)};v.requestVideoFrameCallback&&v.requestVideoFrameCallback(frame);
+setInterval(()=>{const c=!!(window.trPanel&&trPanel.status().connected),s=window.__trStats||{},l={k:'s',conn:c?'connected':'disconnected',vis:document.visibilityState==='visible'?1:0,show:{n:sh.n,max:Math.round(sh.max),slow:sh.slow,missed:sh.missed}};
+ sh={...sh,n:0,max:0,slow:[],missed:0};
+ if(s.t&&s.t!==last.t){const d=(k,f)=>((s[k]||{})[f]||0)-((last[k]||{})[f]||0),f=d('v','framesDecoded'),b=d('v','jitterBufferEmittedCount');
+  if(s.v&&last.v&&s.v.id===last.v.id&&f>=0)l.v={recv:d('v','framesReceived'),dec:f,drop:d('v','framesDropped'),freeze:d('v','freezeCount'),freezeMs:Math.round(d('v','totalFreezesDuration')*1000),lost:d('v','packetsLost'),nack:d('v','nackCount'),pli:d('v','pliCount'),
+   kbps:Math.round(d('v','bytesReceived')*8/Math.max(1,d('v','timestamp'))),decMs:f>0?+(d('v','totalDecodeTime')*1000/f).toFixed(2):null,bufMs:b>0?+(d('v','jitterBufferDelay')*1000/b).toFixed(1):null,w:s.v.frameWidth||0,h:s.v.frameHeight||0};
+  if(s.a&&last.a)l.a={lost:d('a','packetsLost'),concealed:d('a','concealedSamples')-d('a','silentConcealedSamples'),samples:d('a','totalSamplesReceived')};
+  if(s.p)l.rtt=Math.round((s.p.currentRoundTripTime||0)*1000);last=s}
+ push(l)},1000);
+document.addEventListener('visibilitychange',()=>push({k:'page',what:document.visibilityState}));
+window.addEventListener('error',e=>push({k:'page',what:'error',text:String(e.message).slice(0,300)}));
+window.addEventListener('unhandledrejection',e=>push({k:'page',what:'rejection',text:String(e.reason).slice(0,300)}));
+window.trRec={push,mark:t=>push({k:'mark',text:String(t||'').slice(0,200)}),enable:()=>false,take:()=>Q.splice(0,200)};return 2})()"""

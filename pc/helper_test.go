@@ -17,6 +17,7 @@ import (
 )
 
 type fakeSteam struct {
+	plainOS
 	dir    string
 	mu     sync.Mutex
 	now    string

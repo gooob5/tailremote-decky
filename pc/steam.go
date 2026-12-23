@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"log"
 	"os"
@@ -19,6 +20,11 @@ type steamOS interface {
 	running() bool                           // Steam itself
 	game() string                            // the running game's id, "" when none
 	closeGames(dirs []string, id string) int // ask the running game to end, force it later
+	locked() bool                            // the screen lock is on
+	window() bool                            // the running game has a window
+	frames(limit int, rec string)            // the most frames a second a game should draw, 0: any; rec: note them there
+	settings(verb, app string)               // the Deck's settings for a game: apply, watch, restore
+	startOwn(app string) error               // an app that isn't started through Steam, or errNotOwn
 }
 
 type steam struct {
@@ -31,9 +37,30 @@ type steam struct {
 	pending bool      // waiting for another game to close
 	looked  time.Time // when the Deck last asked how the game is doing
 	poll    time.Duration
+
+	// Of the launch under way (launch.go). gen changes with each one.
+	gen      int
+	ours     string // the running game, when the Deck started it
+	note     string // the file that remembers it
+	step     *step
+	prompt   json.RawMessage
+	view     json.RawMessage
+	onScreen bool
+	locked   bool
+	failed   bool
+	fps      int
+	rec      *recorder // nil in tests
 }
 
-func newSteam() *steam { return &steam{os: osSteam(), poll: 2 * time.Second} }
+func (s *steam) tell(src string, v map[string]any) {
+	if s.rec != nil {
+		s.rec.event(src, v)
+	}
+}
+
+func newSteam() *steam {
+	return &steam{os: osSteam(), poll: 2 * time.Second, note: filepath.Join(configDir(), "game"), rec: newRecorder()}
+}
 
 func (s *steam) found() bool           { return s.os.root() != "" }
 func (s *steam) running() bool         { return s.os.running() }
@@ -80,9 +107,17 @@ func (s *steam) launch(app string, force bool) error {
 		return nil
 	}
 	s.app, s.asked, s.started, s.pending = app, time.Now(), false, now != "" && !sameApp(now, app)
-	wait := s.pending
+	s.gen++
+	s.step, s.prompt, s.view, s.locked, s.failed, s.onScreen = nil, nil, nil, false, false, sameApp(now, app)
+	wait, gen := s.pending, s.gen
+	s.looked = time.Now()
 	s.mu.Unlock()
+	if s.rec != nil {
+		s.rec.start(app, sameApp(now, app))
+	}
+	go s.limit(app, gen)
 	if sameApp(now, app) {
+		s.tell("steam", map[string]any{"type": "game", "msg": map[string]any{"type": "game-started"}})
 		return nil // it's running already: carry on with it
 	}
 	if !wait {
@@ -94,8 +129,10 @@ func (s *steam) launch(app string, force bool) error {
 			time.Sleep(300 * time.Millisecond)
 		}
 		s.mu.Lock()
-		still := s.app == app && s.pending
-		s.pending, s.asked = false, time.Now()
+		still := s.app == app && s.pending && s.gen == gen
+		if still {
+			s.pending, s.asked = false, time.Now()
+		}
 		s.mu.Unlock()
 		if still {
 			if err := s.start(app); err != nil {
@@ -114,7 +151,15 @@ func (s *steam) start(app string) error {
 		s.mu.Unlock()
 		go s.afterInstall(app, asked)
 	}
-	return s.os.open("steam://rungameid/" + app)
+	s.mu.Lock()
+	gen := s.gen
+	s.mu.Unlock()
+	t := s.logTail()
+	if err := s.run(app); err != nil {
+		return err
+	}
+	go s.follow(app, gen, t)
+	return nil
 }
 
 // Steam asks to install a game that isn't there, and leaves it at that. It's started once it's
@@ -133,7 +178,7 @@ func (s *steam) afterInstall(app string, asked time.Time) {
 		}
 		if s.os.game() == "" {
 			log.Printf("%s is installed; starting it", app)
-			if err := s.os.open("steam://rungameid/" + app); err != nil {
+			if err := s.run(app); err != nil {
 				log.Printf("launch %s: %v", app, err)
 			}
 		}
@@ -164,9 +209,25 @@ func (s *steam) state() map[string]any {
 	if app != "" && sameApp(now, app) {
 		s.started = true
 	}
-	started := s.started
+	started, failed, step := s.started, s.failed, s.step
+	r := map[string]any{"running": now, "app": app}
+	if app != "" {
+		r["onScreen"] = s.onScreen
+		if step != nil {
+			r["step"] = *step
+		}
+		if s.locked {
+			r["step"] = map[string]any{"task": "HostLocked", "waiting": true, "detail": ""}
+		}
+		if s.prompt != nil && !s.locked {
+			r["prompt"] = s.prompt
+		}
+		if s.view != nil {
+			r["steam"] = s.view
+		}
+	}
 	s.mu.Unlock()
-	r := map[string]any{"running": now, "app": app, "steamRunning": s.os.running()}
+	r["steamRunning"] = s.os.running()
 	if app == "" {
 		return r
 	}
@@ -178,6 +239,10 @@ func (s *steam) state() map[string]any {
 		r["state"] = "ended"
 	case pending:
 		r["state"] = "closing-other"
+	case failed:
+		r["state"] = "not-started"
+	case step != nil && step.Name == shaderStep:
+		r["state"] = "shaders"
 	case id>>32 != 0:
 		r["state"] = "launching"
 	default:

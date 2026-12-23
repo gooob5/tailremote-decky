@@ -14,7 +14,9 @@ import (
 
 const flatpakSteam = "com.valvesoftware.Steam"
 
-type linuxSteam struct{ home, proc string }
+type linuxSteam struct {
+	home, proc string
+}
 
 func osSteam() steamOS {
 	h, _ := os.UserHomeDir()
@@ -72,13 +74,22 @@ func (l linuxSteam) open(url string) error {
 	if len(argv) < 2 {
 		return os.ErrNotExist
 	}
-	// Steam started from here must not end with this service.
+	return detach(argv, nil)
+}
+
+// Starts a program that doesn't end with this service.
+func detach(argv, env []string) error {
 	if os.Getenv("INVOCATION_ID") != "" {
 		if p, err := exec.LookPath("systemd-run"); err == nil {
-			argv = append([]string{p, "--user", "--collect", "--quiet", "--"}, argv...)
+			run := []string{p, "--user", "--collect", "--quiet"}
+			for _, e := range env {
+				run = append(run, "--setenv="+e)
+			}
+			argv = append(append(run, "--"), argv...)
 		}
 	}
 	c := exec.Command(argv[0], argv[1:]...)
+	c.Env = append(os.Environ(), env...)
 	c.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := c.Start(); err != nil {
 		return err
@@ -153,14 +164,30 @@ func (l linuxSteam) closeGames(_ []string, _ string) int {
 		}
 		return
 	}
-	n := each(syscall.SIGTERM)
-	if n > 0 {
-		go func() {
-			time.Sleep(20 * time.Second)
-			if k := each(syscall.SIGKILL); k > 0 {
-				log.Printf("forced %d game process(es) that didn't close", k)
-			}
-		}()
+	if len(g) == 0 {
+		return 0
 	}
-	return n
+	// Its window first, so that the game can save and end by itself.
+	asked := l.closeWindows() > 0
+	if !asked {
+		each(syscall.SIGTERM)
+	}
+	go func() {
+		if asked {
+			for i := 0; i < 24 && each(0) > 0; i++ {
+				time.Sleep(250 * time.Millisecond)
+			}
+			if k := each(syscall.SIGTERM); k > 0 {
+				log.Printf("asked %d game process(es) still there to end", k)
+			} else {
+				log.Print("the game closed by itself")
+				return
+			}
+		}
+		time.Sleep(20 * time.Second)
+		if k := each(syscall.SIGKILL); k > 0 {
+			log.Printf("forced %d game process(es) that didn't close", k)
+		}
+	}()
+	return len(g)
 }
