@@ -106,15 +106,17 @@ func (s *server) handler() http.Handler {
 	mux.HandleFunc("GET /v1/status", func(w http.ResponseWriter, r *http.Request) { reply(w, 200, s.status()) })
 	mux.HandleFunc("POST /v1/launch", func(w http.ResponseWriter, r *http.Request) {
 		var q struct {
-			App   string `json:"app"`
-			Force bool   `json:"force"`
-			FPS   int    `json:"fps"`
+			App    string `json:"app"`
+			Force  bool   `json:"force"`
+			FPS    int    `json:"fps"`
+			Screen string `json:"screen"`
 		}
 		if json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&q) != nil || !validApp(q.App) {
 			reply(w, 400, map[string]any{"error": "bad app id"})
 			return
 		}
 		s.steam.setFrames(q.FPS)
+		s.steam.setScreen(q.Screen)
 		if err := s.steam.launch(q.App, q.Force); err != nil {
 			log.Printf("launch %s: %v", q.App, err)
 			reply(w, 409, map[string]any{"error": err.Error(), "game": s.steam.state()})
@@ -169,7 +171,8 @@ func (s *server) handler() http.Handler {
 	})
 	mux.HandleFunc("POST /v1/bigpicture", func(w http.ResponseWriter, r *http.Request) {
 		var q struct {
-			Open bool `json:"open"`
+			Open   bool   `json:"open"`
+			Screen string `json:"screen"`
 		}
 		_ = json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&q)
 		url := "steam://close/bigpicture"
@@ -182,6 +185,9 @@ func (s *server) handler() http.Handler {
 		if err := s.steam.open(url); err != nil {
 			reply(w, 409, map[string]any{"error": err.Error()})
 			return
+		}
+		if q.Open {
+			go s.steam.placeBig(q.Screen)
 		}
 		reply(w, 200, map[string]any{"ok": true})
 	})

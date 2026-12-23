@@ -337,7 +337,7 @@ func (s *steam) limit(app string, gen int) {
 			s.os.frames(0, "")
 		}
 	}()
-	seen := false
+	seen, placed := false, map[uint32]bool{}
 	for ; s.current(gen); time.Sleep(s.poll) {
 		if sameApp(s.os.game(), app) {
 			seen = true
@@ -352,10 +352,12 @@ func (s *steam) limit(app string, gen int) {
 			return
 		}
 		s.mu.Lock()
-		fps, here := s.fps, time.Since(s.looked) < 8*s.poll
+		fps, here, screen := s.fps, time.Since(s.looked) < 8*s.poll, s.screen
 		s.mu.Unlock()
 		if !here {
 			fps = 0
+		} else if seen && screen != "" {
+			s.os.place(screen, false, placed)
 		}
 		dir := ""
 		if s.rec != nil {
@@ -378,11 +380,12 @@ var errNotOwn = errors.New("Steam's")
 // What only some systems have.
 type plainOS struct{}
 
-func (plainOS) locked() bool            { return false }
-func (plainOS) window() bool            { return false }
-func (plainOS) frames(int, string)      {}
-func (plainOS) settings(_, _ string)    {}
-func (plainOS) startOwn(_ string) error { return errNotOwn }
+func (plainOS) locked() bool                             { return false }
+func (plainOS) window() bool                             { return false }
+func (plainOS) frames(int, string)                       {}
+func (plainOS) settings(_, _ string)                     {}
+func (plainOS) place(string, bool, map[uint32]bool) bool { return true }
+func (plainOS) startOwn(_ string) error                  { return errNotOwn }
 
 func (s *steam) setFrames(fps int) {
 	if fps < 60 { // TailRemote never sends fewer
@@ -391,6 +394,20 @@ func (s *steam) setFrames(fps int) {
 	s.mu.Lock()
 	s.fps = min(fps, 240)
 	s.mu.Unlock()
+}
+
+func (s *steam) setScreen(name string) {
+	s.mu.Lock()
+	s.screen = name
+	s.mu.Unlock()
+}
+
+// Big Picture takes a few seconds to open.
+func (s *steam) placeBig(name string) {
+	seen := map[uint32]bool{}
+	for end := time.Now().Add(20 * time.Second); name != "" && time.Now().Before(end) && !s.os.place(name, true, seen); {
+		time.Sleep(300 * time.Millisecond)
+	}
 }
 
 func (s *steam) skipShaders() bool {

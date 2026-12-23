@@ -168,9 +168,9 @@ class Helper:
         j = self.status()
         return j.get("game") if j else None
 
-    def launch(self, app, force, fps=0):
+    def launch(self, app, force, fps=0, screen=""):
         # Longer than the other calls: the PC may put the Deck's settings for the game in place first.
-        return self.call("POST", "/v1/launch", {"app": str(app), "force": bool(force), "fps": int(fps)}, 20)
+        return self.call("POST", "/v1/launch", {"app": str(app), "force": bool(force), "fps": int(fps), "screen": screen}, 20)
 
     def close(self, force=False):
         """End the stream's game, or its launch. force: also one that was running before the Deck came."""
@@ -189,8 +189,8 @@ class Helper:
         code, j = self.call("POST", "/v1/skip-shaders", {}, 12)
         return code == 200 and j.get("ok") is True
 
-    def bigpicture(self, on):
-        return self.call("POST", "/v1/bigpicture", {"open": bool(on)}, 8)[0] == 200
+    def bigpicture(self, on, screen=""):
+        return self.call("POST", "/v1/bigpicture", {"open": bool(on), "screen": screen}, 8)[0] == 200
 
     def connect(self):
         s = socket.create_connection((self.host, self.port), timeout=5)

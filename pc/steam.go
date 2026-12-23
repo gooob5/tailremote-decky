@@ -15,16 +15,17 @@ import (
 
 // Starting, watching and closing Steam games. What differs between Linux and Windows is behind steamOS.
 type steamOS interface {
-	root() string                            // Steam's folder, "" when there is none
-	open(url string) error                   // hand a steam:// address to Steam
-	running() bool                           // Steam itself
-	game() string                            // the running game's id, "" when none
-	closeGames(dirs []string, id string) int // ask the running game to end, force it later
-	locked() bool                            // the screen lock is on
-	window() bool                            // the running game has a window
-	frames(limit int, rec string)            // the most frames a second a game should draw, 0: any; rec: note them there
-	settings(verb, app string)               // the Deck's settings for a game: apply, watch, restore
-	startOwn(app string) error               // an app that isn't started through Steam, or errNotOwn
+	root() string                                             // Steam's folder, "" when there is none
+	open(url string) error                                    // hand a steam:// address to Steam
+	running() bool                                            // Steam itself
+	game() string                                             // the running game's id, "" when none
+	closeGames(dirs []string, id string) int                  // ask the running game to end, force it later
+	locked() bool                                             // the screen lock is on
+	window() bool                                             // the running game has a window
+	frames(limit int, rec string)                             // the most frames a second a game should draw, 0: any; rec: note them there
+	settings(verb, app string)                                // the Deck's settings for a game: apply, watch, restore
+	place(screen string, big bool, seen map[uint32]bool) bool // bring the game's, or Big Picture's, window to the streamed screen
+	startOwn(app string) error                                // an app that isn't started through Steam, or errNotOwn
 }
 
 type steam struct {
@@ -50,6 +51,7 @@ type steam struct {
 	locked   bool
 	failed   bool
 	fps      int
+	screen   string    // the one that is streamed
 	rec      *recorder // nil in tests
 }
 

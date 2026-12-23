@@ -245,7 +245,7 @@ class Direct(Base):
         M.HOST.settle()
         self.assertTrue(M.HOST.official and M.HOST.helper)
         self.assertEqual(M.HOST.launch("ws", "10", True), (True, ""))
-        self.assertEqual(self.pc["posts"], [("/v1/launch", {"app": "10", "force": True, "fps": 0})])
+        self.assertEqual(self.pc["posts"], [("/v1/launch", {"app": "10", "force": True, "fps": 0, "screen": "1"})])
         self.pc["reply"] = (409, {"error": "busy", "game": {"running": "20"}})
         self.assertTrue(M.HOST.launch("ws", "10", False)[0])
         self.assertIn('"running": "20"', said[-1])
