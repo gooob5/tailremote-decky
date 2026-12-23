@@ -1,0 +1,87 @@
+"""The plugin's own code against a running official TailRemote with Direct Network, without a Deck:
+
+    python3 tests/official.py http://192.168.1.20:7444/t/ABC123 linux /path/to/chrome
+
+The second word is the system it must say it is. Without a browser, only what needs none. The build runs this
+on Linux, Windows and macOS (.github/workflows/official.yml). It connects for real: it ends another stream."""
+import json, os, subprocess, sys, tempfile, time, types, urllib.request
+
+ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+TMP = tempfile.mkdtemp(prefix="tr-official-")
+decky = types.ModuleType("decky")
+decky.DECKY_PLUGIN_SETTINGS_DIR = decky.DECKY_PLUGIN_LOG_DIR = decky.DECKY_PLUGIN_RUNTIME_DIR = decky.DECKY_USER_HOME = TMP
+decky.DECKY_PLUGIN_DIR = ROOT
+sys.modules["decky"] = decky
+if os.name == "nt":
+    sys.modules["fcntl"] = types.ModuleType("fcntl")
+sys.path.insert(0, ROOT)
+sys.dont_write_bytecode = True
+import main as M
+import trhelper as T
+
+url, platform = sys.argv[1], sys.argv[2]
+chrome = sys.argv[3] if len(sys.argv) > 3 else ""
+bad = []
+
+
+def check(name, ok, says=""):
+    print(("ok    " if ok else "WRONG ") + name + (f": {says}" if says != "" else ""), flush=True)
+    if not ok:
+        bad.append(name)
+
+
+def until(f, seconds=30):
+    end = time.monotonic() + seconds
+    while True:
+        try:
+            r = f()
+        except Exception as e:
+            r, err = None, e
+        else:
+            err = None
+        if r or time.monotonic() > end:
+            return r if r or not err else print("     ", err)
+        time.sleep(0.5)
+
+
+code, ip, port = T.clean_code(url)
+check("the address with its code is understood", bool(code and ip and port), (len(code), port))
+check("a wrong code is refused", M._probe_direct({"ip": ip, "port": port, "code": "WRONG2"}) == "code")
+h = until(lambda: M._probe_direct({"ip": ip, "port": port, "code": code}))
+h = h if isinstance(h, dict) else {}
+check("it answers, and is the official one", h.get("official") is True and h.get("platform") == platform, {k: h.get(k) for k in ("platform", "official", "helper", "steam", "controller")})
+near = until(lambda: [x for x in T.discover(2) if x["port"] == port], 8) or []
+print("      found on the network by itself:", [(x["os"], x["port"]) for x in near])
+
+if h.get("helper"):
+    link = T.Link(T.Helper(ip, code))
+    check("controllers can connect to the helper", link.up.wait(8))
+    link.close()
+
+if chrome:
+    log = open(os.path.join(TMP, "chrome.log"), "w")
+    b = subprocess.Popen([chrome, "--headless=new", "--remote-debugging-port=9333", "--user-data-dir=" + os.path.join(TMP, "c"), "--no-first-run",
+                          "--no-default-browser-check", "--no-sandbox", "--password-store=basic", "--autoplay-policy=no-user-gesture-required", "--window-size=1280,800", url], stdout=log, stderr=log)
+    try:
+        def page():
+            with urllib.request.urlopen("http://127.0.0.1:9333/json", timeout=3) as r:
+                return next(p["webSocketDebuggerUrl"] for p in json.load(r) if p["type"] == "page" and p["url"].startswith("http://" + ip))
+        ws = until(page)
+        check("the viewer opens with the code", bool(ws))
+        o = {"back": "about:blank", "screen": "same", "w": 1280, "h": 800, "limits": {"fps": 60, "mbps": 5}}
+        ready = until(lambda: M._eval(ws, T.SHIM % json.dumps(o))) if ws else 0
+        check("the viewer page is as the plugin expects it", ready in (1, 2), ready)
+        st = until(lambda: (lambda s: s if s and s.get("connected") else None)(M._eval(ws, "trPanel.status()"))) if ready else None
+        check("the picture arrives", bool(st), st or (ws and M._eval(ws, "document.body.innerText.slice(0,300)")))
+        if st:
+            n = "(document.getElementById('screen').getVideoPlaybackQuality().totalVideoFrames)"
+            a = M._eval(ws, n)
+            check("and moves on", bool(until(lambda: M._eval(ws, n) > a, 15)), f"{a}, then {M._eval(ws, n)} frames")
+            M._eval(ws, "trPanel.game('10',{state:'downloading',done:1,total:2}),1")
+            check("a game's state reaches the page", (M._eval(ws, "trPanel.status()") or {}).get("gameState", {}).get("state") == "downloading")
+            M._eval(ws, "trPanel.exit(),1")
+            check("leaving goes back", bool(until(lambda: not any(p["url"].startswith("http://" + ip) for p in json.load(urllib.request.urlopen("http://127.0.0.1:9333/json", timeout=3))), 10)))
+    finally:
+        b.terminate()
+print("WRONG:", bad if bad else "nothing")
+sys.exit(bool(bad))

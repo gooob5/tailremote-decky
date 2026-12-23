@@ -79,6 +79,7 @@ jobs:
   # The other systems TailRemote runs on, and Fedora: the installer as a user of a freshly started system.
   # The kernel is the build machine's, so the controllers' own test is the one above.
   distros:
+    name: linux (${{ matrix.image }})
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -91,7 +92,7 @@ jobs:
           - image: archlinux:latest
             setup: pacman -Syu --noconfirm --needed systemd kmod curl sudo python >/dev/null
           - image: fedora:43
-            setup: dnf -q -y install systemd systemd-udevd systemd-pam kmod curl sudo python3 firewalld >/dev/null
+            setup: dnf -q -y install systemd systemd-udev systemd-pam kmod curl sudo python3 firewalld >/dev/null
     steps:
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
@@ -102,10 +103,12 @@ jobs:
           IMAGE: ${{ matrix.image }}
           SETUP: ${{ matrix.setup }}
         run: |
-          printf 'FROM %s\nRUN %s\nRUN useradd -m -u 1000 deckuser && echo "deckuser ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/deckuser\nCMD ["/sbin/init"]\n' "$IMAGE" "$SETUP" | docker build -t pc -
-          docker run -d --name pc --privileged --cgroupns=private --tmpfs /run --tmpfs /tmp -v "$PWD/out:/out:ro" pc /sbin/init
+          # Shown on the run's page to everyone; the log needs a GitHub account.
+          trap 'docker exec pc journalctl --no-pager -n 15 >> t.txt 2>&1 || true; echo "::error::line $LINENO: $(tail -45 t.txt | tr -d "\r" | sed ":a;N;\$!ba;s/\n/%0A/g")"' ERR
+          printf 'FROM %s\nRUN %s\nRUN useradd -m -u 1000 deckuser && echo "deckuser ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/deckuser\nCMD ["/sbin/init"]\n' "$IMAGE" "$SETUP" | docker build -t pc - > t.txt 2>&1
+          docker run -d --name pc --privileged --cgroupns=private --tmpfs /run --tmpfs /tmp -v "$PWD/out:/out:ro" pc /sbin/init >> t.txt
           for _ in $(seq 30); do docker exec pc systemctl list-units >/dev/null 2>&1 && break; sleep 1; done
-          docker exec pc loginctl enable-linger deckuser
+          for _ in $(seq 20); do docker exec pc loginctl enable-linger deckuser >> t.txt 2>&1 && break; sleep 1; done
           for _ in $(seq 30); do docker exec pc test -S /run/user/1000/bus && break; sleep 1; done
           cat > t.sh <<'T'
           set -ex
@@ -124,11 +127,7 @@ jobs:
           test ! -e ~/.local/bin/tailremote-deck-helper
           T
           docker cp t.sh pc:/t.sh
-          if ! docker exec -u deckuser -w /home/deckuser pc bash /t.sh > t.txt 2>&1; then
-            docker exec pc journalctl --no-pager -n 15 >> t.txt 2>&1 || true
-            echo "::error::$(tail -45 t.txt | tr -d '\r' | sed ':a;N;$!ba;s/\n/%0A/g')"
-            exit 1
-          fi
+          docker exec -u deckuser -w /home/deckuser pc bash /t.sh >> t.txt 2>&1
           cat t.txt
 
   windows:

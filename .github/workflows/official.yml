@@ -1,0 +1,89 @@
+name: With the official TailRemote
+
+# The plugin's own code against the newest official TailRemote, installed on real systems: it's found, takes the
+# code, shows its picture to a browser, and its viewer page is still the one the plugin adds itself to.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [main.py, 'py_modules/**', tests/official.py, .github/workflows/official.yml]
+
+permissions:
+  contents: read
+
+env:
+  LATEST: https://github.com/LewisOrton/tailremote/releases/latest/download
+
+jobs:
+  windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, windows-11-arm] # Windows Server, and Windows 11 (which runs the x64 program)
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: pc/go.mod
+          cache: false
+      - name: Try it
+        shell: powershell
+        run: |
+          function Tail($f) { if (Test-Path $f) { Get-Content $f -Tail 30 } }
+          try {
+            $ProgressPreference = 'SilentlyContinue'
+            Invoke-WebRequest -UseBasicParsing "$env:LATEST/TailRemote-windows-x64.zip" -OutFile t.zip
+            Expand-Archive t.zip tr
+            $exe = (Get-ChildItem tr -Recurse -Filter TailRemote.exe)[0].FullName
+            "TailRemote $((Get-Item $exe).VersionInfo.ProductVersion)" | Tee-Object out.txt
+            netsh advfirewall set allprofiles state off | Out-Null
+            $o = @{ FilePath = $exe; PassThru = $true; Wait = $true; WindowStyle = 'Hidden' }
+            Start-Process @o -ArgumentList 'direct on --port 7444' -RedirectStandardOutput d.txt | Out-Null
+            Start-Process $exe -ArgumentList '--tray'
+            Start-Sleep 6
+            Start-Process @o -ArgumentList 'direct on --port 7444' -RedirectStandardOutput d.txt | Out-Null
+            Get-Content d.txt | Tee-Object -Append out.txt
+            $url = (Select-String -Path d.txt -Pattern 'http://\S+').Matches[0].Value
+            cmd /c "cd pc && go build -o ..\helper.exe . 2>&1"
+            Start-Process .\helper.exe -ArgumentList '--log helper.log' -WindowStyle Hidden
+            $chrome = @("$env:ProgramFiles\Google\Chrome\Application\chrome.exe", "${env:ProgramFiles(x86)}\Google\Chrome\Application\chrome.exe", "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
+            $env:PYTHONIOENCODING = 'utf-8'
+            cmd /c "python tests\official.py $url windows ""$chrome"" >> out.txt 2>&1"
+            $rc = $LASTEXITCODE
+          } catch { $rc = 1; "$_ ($($_.InvocationInfo.ScriptLineNumber))" | Out-File -Append out.txt }
+          Get-Content out.txt
+          # Shown on the run's page to everyone; the log needs a GitHub account.
+          $l = (@(Tail out.txt) + @(Tail helper.log)) -replace 'http://\S+', 'http://...' -join '%0A'
+          Write-Host "::$(if ($rc) { 'error' } else { 'notice' })::$l"
+          exit $rc
+
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Try it
+        run: |
+          rc=0
+          {
+            curl -fsSL -o t.zip "$LATEST/TailRemote-arm64.zip" && ditto -xk t.zip /Applications
+            app=$(ls -d /Applications/TailRemote*.app | head -1)
+            defaults read "$app/Contents/Info" CFBundleShortVersionString
+            bin="$app/Contents/MacOS/$(defaults read "$app/Contents/Info" CFBundleExecutable)"
+            "$bin" start || true
+            sleep 5
+            "$bin" direct on --port 7444 | tee d.txt
+            url=$(grep -oE 'http://[^ ]+' d.txt | head -1)
+            # Without a browser: nobody can allow screen recording on a build machine.
+            python3 tests/official.py "$url" macos
+          } > out.txt 2>&1 || rc=1
+          cat out.txt
+          l=$(tail -40 out.txt | sed -E 's#http://[^ ]+#http://...#g' | tr -d '\r' | awk '{printf "%s%%0A", $0}')
+          if [ $rc = 0 ]; then echo "::notice::$l"; else echo "::error::$l"; fi
+          exit $rc
