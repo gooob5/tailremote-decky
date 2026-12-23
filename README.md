@@ -109,6 +109,8 @@ Your own go in `~/.config/tailremote/profiles.json`, in the form of the `profile
 
 **Recordings** (Linux PCs with Python's numpy and Pillow). **Stream recording** in the plugin's menu keeps the numbers of each game stream on the PC: frame rate, network, controls, load and logs, without picture or sound. Afterwards, `python3 ~/.local/share/tailremote-deck-helper/trrec.py show` says what went wrong and when.
 
+**A quiet screen** (GNOME). While the Deck streams, the PC's screen doesn't go dark or lock by itself, and notification banners stay off the picture. They're still in the notification list, and banners come back when you leave.
+
 **Apps without Steam** (Linux PCs). A line `<number> <absolute path> [arguments]` in `~/.config/tailremote/native-apps` lets the helper start an app itself.
 
 ## Privacy and safety

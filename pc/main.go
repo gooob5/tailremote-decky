@@ -74,6 +74,7 @@ func main() {
 	s.steam.recall()
 	s.steam.os.frames(0, "")
 	s.input.tap = s.steam.rec.pad
+	s.input.here = newDesk()
 	go s.steam.rec.state()                // looks once whether this PC can
 	go s.steam.os.settings("restore", "") // left over when this PC went off during a game
 	srv := &http.Server{Handler: s.handler(), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10}

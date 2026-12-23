@@ -267,6 +267,7 @@ const (
 
 type inputHub struct {
 	tap       func([]byte) // sees the Deck's reports
+	here      func(bool)   // the Deck came, or has been gone for a while
 	openFirst func(haptic func([]byte), rumble rumbleFn) (firstPad, error)
 	openPad   func(n int, rumble rumbleFn) (xboxPad, error)
 
@@ -332,6 +333,9 @@ func (h *inputHub) run(c net.Conn, r *bufio.Reader) {
 	}
 	h.mu.Unlock()
 	log.Printf("controllers: connected")
+	if h.here != nil {
+		h.here(true)
+	}
 	var head [2]byte
 	var buf [255]byte
 	for {
@@ -365,6 +369,9 @@ func (h *inputHub) run(c net.Conn, r *bufio.Reader) {
 		defer h.mu.Unlock()
 		if h.gen == gen && h.conn == nil {
 			h.drop()
+			if h.here != nil {
+				h.here(false)
+			}
 		}
 	})
 	log.Printf("controllers: disconnected")
