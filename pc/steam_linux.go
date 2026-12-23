@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -25,14 +26,16 @@ func osSteam() steamOS {
 
 func hideWindow(*exec.Cmd) {}
 
-func tailscaleExe() string {
+func tailscaleExes() (r []string) {
 	for _, p := range []string{"/usr/bin/tailscale", "/usr/local/bin/tailscale", "/snap/bin/tailscale", "/opt/tailscale/tailscale"} {
 		if st, err := os.Stat(p); err == nil && !st.IsDir() {
-			return p
+			r = append(r, p)
 		}
 	}
-	p, _ := exec.LookPath("tailscale")
-	return p
+	if p, err := exec.LookPath("tailscale"); err == nil && !slices.Contains(r, p) {
+		r = append(r, p)
+	}
+	return
 }
 
 func (l linuxSteam) roots() []string {

@@ -2210,7 +2210,7 @@ class Plugin:
                             pct = gs.get("pct")
                             await asyncio.to_thread(_eval, ws, SETTEXT % (json.dumps("Processing Vulkan shaders..." + (f" {int(pct)}%" if isinstance(pct, (int, float)) else "")), int(pct) if isinstance(pct, (int, float)) else -1))
                         elif state == "launching" and last_state != state:
-                            LOG.info("play: shaders done, @HOST is launching %s", appid)
+                            LOG.info("play: %s@HOST is launching %s", "shaders done, " if last_state == "shaders" else "", appid)
                             deadline = time.monotonic() + 180
                             await asyncio.to_thread(_eval, ws, SETTEXT % (json.dumps("Starting launch..."), -1))
                         elif state == "installed" and last_state != state:

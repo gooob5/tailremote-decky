@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -151,16 +152,23 @@ func (a *auth) askTailRemote(code string) bool {
 	return res.StatusCode == 200 && (strings.HasPrefix(c0, "tr_auth=") || strings.HasPrefix(c0, "tr_direct="))
 }
 
-func tailscale(args ...string) ([]byte, error) {
-	exe := tailscaleExe()
-	if exe == "" {
-		return nil, fmt.Errorf("no tailscale")
+// Asks Tailscale's program. A PC can have more than one, and not every one works.
+func tailscale(args ...string) (out []byte, err error) {
+	err = errors.New("no tailscale")
+	for _, exe := range tailscaleExes() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		c := exec.CommandContext(ctx, exe, args...)
+		hideWindow(c)
+		out, err = c.Output()
+		cancel()
+		if err == nil && json.Valid(out) {
+			return out, nil
+		}
+		if err == nil {
+			err = errors.New(exe + " doesn't answer")
+		}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	c := exec.CommandContext(ctx, exe, args...)
-	hideWindow(c)
-	return c.Output()
+	return nil, err
 }
 
 func tailscaleSelf() (string, error) {

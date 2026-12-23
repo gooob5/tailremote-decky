@@ -34,7 +34,7 @@ func TestWindowsCalls(t *testing.T) {
 		t.Fatal("own process")
 	}
 	w := windowsSteam{}
-	t.Log("steam:", w.root(), w.running(), w.game(), "tailscale:", tailscaleExe(), "controllers:", padSupport())
+	t.Log("steam:", w.root(), w.running(), w.game(), "tailscale:", tailscaleExes(), "controllers:", padSupport())
 }
 
 func TestRealPads(t *testing.T) {

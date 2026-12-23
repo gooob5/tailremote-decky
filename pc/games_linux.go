@@ -52,7 +52,10 @@ func (l linuxSteam) settings(verb, app string) {
 	defer stop()
 	out, err := exec.CommandContext(ctx, args[0], args[1:]...).CombinedOutput()
 	if t := strings.TrimSpace(string(out)); t != "" || err != nil {
-		log.Printf("game settings: %s %v", t, err)
+		if err != nil {
+			t = strings.TrimSpace(t + " (" + err.Error() + ")")
+		}
+		log.Printf("game settings: %s", t)
 	}
 }
 

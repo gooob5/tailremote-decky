@@ -330,6 +330,8 @@ def table(R):
             T[i].update(shown=sh["n"] + sh.get("missed", 0) if "n" in sh else None, show_gap=sh.get("max"), recv=v.get("recv"), dec=v.get("dec"), drop=v.get("drop"), freeze=v.get("freezeMs"),
                         lost=v.get("lost"), nack=v.get("nack"), pli=v.get("pli"), rtt=o.get("rtt"), dec_ms=v.get("decMs"), buf_ms=v.get("bufMs"),
                         a_conceal=a.get("concealed"), conn=o.get("conn"), visible=o.get("vis"))
+            if not len(R.vid) and v:  # the official host doesn't tell what it sent: what the Deck received
+                T[i].update(mbps=round(v["kbps"] / 1000, 1) if v.get("kbps") is not None else None, size="%dx%d" % (v["w"], v["h"]) if v.get("w") else "")
         elif o.get("k") == "deck":
             for k in (i, i + 1):
                 if k < n:
@@ -417,6 +419,9 @@ def analyse(R, T, pictures=None):
     if any("relay" in str(x.get("path")) and "direct" not in str(x.get("path")) for x in play):
         add(0, 0, 2, "network", "went through a Tailscale relay instead of directly")
     # --- the Deck's screen
+    for a, b, r in spans(lambda x: x.get("sent") is None and x.get("recv") is not None and x.get("visible") and x["recv"] < 45 and R.playing(x["s"])):
+        if b - a >= 1:
+            add(a, b + 1, 2, "stream", "only %d pictures a second reached the Deck" % min(x["recv"] for x in r))
     for a, b, r in spans(lambda x: x.get("shown") is not None and x.get("visible") and (x.get("show_gap") or 0) > 70 and (x.get("sent") or 0) >= 54):
         add(a, b + 1, 3 if max(x["show_gap"] for x in r) > 250 else 2, "Deck picture", "picture stood still for %d ms on the Deck though the PC sent enough (%d dropped)" % (max(x["show_gap"] for x in r), sum(x.get("drop") or 0 for x in r)))
     for a, b, r in spans(lambda x: x.get("shown") is not None and x.get("visible") and x["shown"] < 54 and (x.get("sent") or 0) >= 57 and (x.get("show_gap") or 0) <= 70):
@@ -537,7 +542,7 @@ def summary(R, T):
         w = np.sort(f)[::-1]
         S["game"] = {"fps": round(1000 / float(f.mean()), 1), "low1": round(1000 / float(w[:max(1, len(w) // 100)].mean()), 1), "low01": round(1000 / float(w[:max(1, len(w) // 1000)].mean()), 1),
                      "over20ms": round(100 * float((f > 20).mean()), 2), "over33ms": int((f > 33.4).sum()), "max_ms": round(float(f.max()), 1)}
-    S["stream"] = {"size": next((x["size"] for x in reversed(play) if x.get("size")), ""), "new": avg(g("new", play)), "sent": avg(g("sent", play)), "shown": avg(g("shown", play)), "mbps": avg(g("mbps", play)),
+    S["stream"] = {"size": next((x["size"] for x in reversed(play) if x.get("size")), ""), "new": avg(g("new", play)), "sent": avg(g("sent", play)), "recv": avg(g("recv", play)), "shown": avg(g("shown", play)), "mbps": avg(g("mbps", play)),
                    "rtt": avg(g("rtt", play)), "lost": sum(g("lost", play)), "drop": sum(g("drop", play)), "dec_ms": avg(g("dec_ms", play)), "buf_ms": avg(g("buf_ms", play))}
     S["pc"] = {"gpu_avg": avg(g("gpu", play)), "gpu_max": max(g("gpu", play), default=None), "vram_max": max(g("vram", play), default=None), "gpu_c": max(g("gpu_c", play), default=None),
                "core_avg": avg(g("core_max", play)), "cpu_c": max(g("cpu_c", play), default=None), "mem_free_min": min(g("mem_free", play), default=None), "power": next((x["profile"] for x in play if x.get("profile")), "")}
@@ -557,7 +562,7 @@ def report(R, T, S, P, video):
         o.append("- Launch: %.0f s from asking Steam to the game's first picture" % S["launch_s"])
     if "game" in S:
         o.append("- Game: {fps} fps, slowest 1% {low1}, slowest 0.1% {low01}, {over20ms}% of frames over 20 ms, {over33ms} over 33 ms, worst {max_ms} ms".format(**S["game"]))
-    o.append("- Stream: {size}, {new} new pictures, {sent} sent and {shown} shown a second, {mbps} Mb/s, answer {rtt} ms, lost {lost}, dropped {drop}, decode {dec_ms} ms, buffer {buf_ms} ms".format(**S["stream"]))
+    o.append(("- Stream: {size}, " + ("{recv} received" if S["stream"]["sent"] is None else "{new} new pictures, {sent} sent") + " and {shown} shown a second, {mbps} Mb/s, answer {rtt} ms, lost {lost}, dropped {drop}, decode {dec_ms} ms, buffer {buf_ms} ms").format(**S["stream"]))
     o.append("- PC: graphics {gpu_avg}% (max {gpu_max}), video memory max {vram_max} MB, {gpu_c} C, busiest core {core_avg}%, CPU {cpu_c} C, memory free min {mem_free_min} MB, {power}".format(**S["pc"]))
     o.append("- Deck: Wi-Fi {wifi_dbm} dBm, {temp} C, {watt} W, battery {battery}%".format(**S["deck"]))
     if "inputs" in S:

@@ -67,6 +67,16 @@ def make(d, fault=""):
             f.write("%.1f,%.3f,10,%d\n" % (1000 / x, x, t * 1e9))
     open(d + "/host.log", "w").write(f"{T0 + 5:.6f} mypc tailremote[1]: [tailremote] steam: app 7 install state 1\n" + (f"{T0 + 31:.6f} mypc tailremote[1]: Frame encode failed\n" if fault == "hostlog" else ""))
     open(d + "/closed", "w").close()
+    if fault.startswith("official"):  # its host gives no lists of pictures and sound: only what the Deck received
+        os.remove(d + "/video.idx"), os.remove(d + "/audio.idx")
+        slow = fault == "official slow"
+        x = [q.split(" ", 1) for q in open(d + "/viewer.jsonl").read().splitlines()]
+        for i, (t, o) in enumerate(x):
+            o = json.loads(o)
+            if o["k"] == "s":
+                o["v"].update(kbps=9500, recv=30 if slow and 30 <= i < 34 else 60)
+            x[i] = f"{t} {json.dumps(o)}"
+        open(d + "/viewer.jsonl", "w").write("\n".join(x) + "\n")
     if fault in ("fatal", "fatalend", "errors"):
         g = d + "/../src-" + os.path.basename(d) + "/AppData/Local/Game/Saved/Logs"
         os.makedirs(g)
@@ -112,6 +122,14 @@ class Report(unittest.TestCase):
                 self.assertTrue([x for x in p if x[3] == kind and abs(x[0] - at) <= 1.6], (fault, p))
                 self.assertLessEqual(len(p), 2, (fault, p))
         self.assertIn("graphics card full", self.run_one("gpu")[1])
+
+    def test_official(self):
+        p, text = self.run_one("official")
+        self.assertEqual(p, [])
+        self.assertIn("1280x800, 60.0 received and 60.0 shown a second, 9.5 Mb/s", text)
+        self.assertNotIn("None", next(x for x in text.splitlines() if x.startswith("- Stream")))
+        p, text = self.run_one("official slow")
+        self.assertEqual([x[3] for x in p], ["stream"], p)
 
     def test_game_logs(self):
         for fault in ("errors", "fatalend"):  # plain errors, and a crash that Exit caused, are only information

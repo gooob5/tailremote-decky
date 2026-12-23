@@ -32,17 +32,17 @@ func hideWindow(c *exec.Cmd) {
 	c.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
 }
 
-func tailscaleExe() string {
+func tailscaleExes() []string {
 	for _, d := range []string{os.Getenv("ProgramFiles"), os.Getenv("ProgramW6432"), os.Getenv("ProgramFiles(x86)")} {
 		if d == "" {
 			continue
 		}
 		p := filepath.Join(d, "Tailscale", "tailscale.exe")
 		if _, err := os.Stat(p); err == nil {
-			return p
+			return []string{p}
 		}
 	}
-	return ""
+	return nil
 }
 
 const steamKey = `Software\Valve\Steam`
