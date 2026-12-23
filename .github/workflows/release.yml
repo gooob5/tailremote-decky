@@ -98,6 +98,8 @@ jobs:
       - name: Install it, with the controller driver
         shell: powershell
         run: |
+          try {
+          Start-Transcript t.txt | Out-Null
           $s = Start-Process python -ArgumentList '-m http.server 8099 --bind 127.0.0.1 --directory out' -PassThru -WindowStyle Hidden
           Start-Sleep 3
           $env:TAILREMOTE_DECKY_BASE = 'http://127.0.0.1:8099'
@@ -111,6 +113,13 @@ jobs:
           if (@(Get-Process tailremote-deck-helper).Count -ne 1) { throw 'not one helper after an update' }
           Get-Content "$env:LOCALAPPDATA\Programs\TailRemote Deck Helper\helper.log"
           if (-not (Select-String -Quiet 'controllers "xbox"' "$env:LOCALAPPDATA\Programs\TailRemote Deck Helper\helper.log")) { throw 'no controllers' }
+          } catch {
+            # Shown on the run's page to everyone; the log needs a GitHub account.
+            Stop-Transcript | Out-Null
+            $l = (Get-Content t.txt -Tail 25) -join '%0A'
+            Write-Host "::error::$($_ -replace '\r?\n', ' ') ($($_.InvocationInfo.ScriptLineNumber): $($_.InvocationInfo.Line -replace '\r?\n', ''))%0A$l"
+            exit 1
+          }
       - name: Test real controllers
         working-directory: pc
         env:
