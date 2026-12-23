@@ -2739,6 +2739,7 @@ class Plugin:
             await asyncio.to_thread(_stream_volume, 100)
             cmd = "exit"
             if HOST.big and HOST.helper:
+                await asyncio.to_thread(HOST.helper.close)  # a game that the Deck started; others stay
                 await asyncio.to_thread(HOST.helper.bigpicture, False)
                 HOST.big = False
         if cmd == "exit":

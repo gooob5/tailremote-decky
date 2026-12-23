@@ -104,8 +104,12 @@ async function connect(bigPicture: boolean) {
     st.page = "none";
   }
   if (st.page === "none" && (await clearViewer().catch(() => false))) await sleep(3500);
-  if (st.page === "none") runShortcut();
-  else if (shortcutRunning() === true) resumeShortcut(); // already open, maybe behind Steam's own pages
+  if (st.page === "none") {
+    clearTimeout(tidying);
+    for (let i = 0; undressing && i < 50; i++) await sleep(100);
+    await undress("no game this time");
+    runShortcut();
+  } else if (shortcutRunning() === true) resumeShortcut(); // already open, maybe behind Steam's own pages
   if (!(await pick(bigPicture))) say(`TailRemote isn't answering on ${host()}`);
 }
 
