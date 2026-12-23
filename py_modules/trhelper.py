@@ -1,6 +1,6 @@
 """The official TailRemote and this plugin: finding PCs on the home network, the helper program that runs
 beside TailRemote on the PC (Steam games, controllers), and what the official viewer page lacks."""
-import http.client, json, logging, os, re, socket, struct, threading, time
+import http.client, json, logging, os, re, socket, struct, subprocess, threading, time
 
 LOG = logging.getLogger("tailremote-panel")
 HELPER_PORT = 7446
@@ -192,11 +192,20 @@ class Helper:
     def bigpicture(self, on, screen=""):
         return self.call("POST", "/v1/bigpicture", {"open": bool(on), "screen": screen}, 8)[0] == 200
 
-    def connect(self):
+    def frames(self, fps):
+        """The most frames a second the game should draw; 0: no wish."""
+        return self.call("POST", "/v1/frames", {"fps": int(fps)})[0] == 200
+
+    def screen(self, name="", w=0, h=0):
+        """That screen of the PC in another size while the Deck streams, no name: its own again. (size, why not)"""
+        code, j = self.call("POST", "/v1/screen", {"screen": name, "w": int(w), "h": int(h)}, 30)
+        return (str(j.get("size") or ""), "") if code == 200 else ("", str(j.get("error") or code))
+
+    def connect(self, path="/v1/input"):
         s = socket.create_connection((self.host, self.port), timeout=5)
         try:
             s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-            req = "GET /v1/input HTTP/1.1\r\nHost: deck\r\nConnection: Upgrade\r\nUpgrade: tailremote-deck\r\n"
+            req = f"GET {path} HTTP/1.1\r\nHost: deck\r\nConnection: Upgrade\r\nUpgrade: tailremote-deck\r\n"
             s.sendall((req + "".join(f"{k}: {v}\r\n" for k, v in self.headers().items()) + "\r\n").encode())
             head = b""
             while b"\r\n\r\n" not in head:
@@ -211,6 +220,46 @@ class Helper:
         except BaseException:
             s.close()
             raise
+
+
+class Mic:
+    """This Deck's microphone, sent to the PC for as long as this lives."""
+    def __init__(self, helper, argv, env=None):
+        self.helper, self.argv, self.env = helper, argv, env
+        self.stop, self.sent = threading.Event(), 0
+        threading.Thread(target=self._run, daemon=True).start()
+
+    def _run(self):
+        said = False
+        while not self.stop.is_set():
+            s = p = None
+            try:
+                s = self.helper.connect("/v1/mic")
+                p = subprocess.Popen(self.argv, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=self.env)
+                LOG.info("microphone: on")
+                said = False
+                while not self.stop.is_set():
+                    b = p.stdout.read(1920)  # 20 ms
+                    if len(b) < 1920:
+                        raise OSError("this Deck's microphone ended")
+                    s.sendall(b)
+                    self.sent += 1
+            except OSError as e:
+                if not said and not self.stop.is_set():
+                    LOG.info("microphone: %s; trying again", e)
+                said = True
+            finally:
+                if p:
+                    p.kill()
+                    p.wait()
+                    p.stdout.close()
+                if s:
+                    s.close()
+            self.stop.wait(2)
+        LOG.info("microphone: off")
+
+    def close(self):
+        self.stop.set()
 
 
 class Link:
@@ -333,10 +382,30 @@ const api=(p,m,b)=>fetch(p,{method:m||'GET',headers:b?{'Content-Type':'applicati
 const up=()=>!!(v.srcObject&&v.videoWidth>0&&$('connection').hidden);
 performance.setResourceTimingBufferSize(2000);
 const post=()=>{performance.getEntriesByType('resource').length>1500&&performance.clearResourceTimings()};setInterval(post,60000);
-const limits={fps:0,mbps:0,...o.limits};let shown='';
-const push=()=>{const s=sid();if(!s||!up())return;shown=s;const b={};if(limits.fps)b.fps=[30,60,90].find(f=>f>=limits.fps)||120;if(limits.mbps){b.maxBitrateMbps=limits.mbps;b.updateBitrate=true;if(!b.fps)b.fps=60}
+const limits={fps:0,mbps:0,height:0,...o.limits};let shown='';
+// On Linux TailRemote sends each of a game's 30 pictures twice; told 30, it would make each twice as large.
+const push=()=>{const s=sid();if(!s||!up())return;shown=s;const b={};if(limits.fps)b.fps=[30,60,90].find(f=>f>=limits.fps&&(f>30||!o.linux))||120;if(limits.mbps){b.maxBitrateMbps=limits.mbps;b.updateBitrate=true;if(!b.fps)b.fps=60}
  if(Object.keys(b).length)api('/api/sessions/'+encodeURIComponent(s)+'/stream','POST',b).catch(()=>{shown=''})};
 setInterval(()=>{if(up()&&sid()!==shown)push()},1000);
+// How many lines of the PC's screen are sent. The viewer asks for as many as this Deck shows; a limit asks for
+// fewer, and when only a window of the screen is shown, the whole screen needs more for the window to be sharp.
+// The PC takes this only in the request for a stream, so a change makes a new one.
+const st=$('stage');let win=null,winOn=o.window!==false,exact=false,sent=0,need=0,steady=0,cutKey='';
+const lines=()=>Math.round(innerHeight*(devicePixelRatio||1)),only=()=>winOn&&S.running&&!S.steam?win:null;
+const want=()=>{const c=only(),h=limits.height;if(!c)return h||lines();
+ return Math.min(c[5],Math.round(h?h*c[5]/c[3]:c[5]*Math.min(innerWidth/c[2],innerHeight/c[3])*(devicePixelRatio||1)))};
+const ask=window.fetch;window.fetch=function(u,i){try{if(i&&i.body&&String(u&&u.url||u).split('?')[0].endsWith('/api/offer')){const b=JSON.parse(i.body),n=want();sent=n;exact=limits.height>0;
+ if(n!==lines()){b.maxHeight=Math.max(320,n);b.maxWidth=Math.max(b.maxWidth||0,b.maxHeight*4)}
+ i={...i,body:JSON.stringify(b)}}}catch(e){}return ask.call(window,u,i)};
+setInterval(()=>{if(!up())return;const n=want(),s=sent||lines(),off=limits.height||exact?Math.abs(n/s-1)>.05:n>s*1.15;
+ steady=off&&Math.abs(n-need)<8?steady+1:0;need=n;if(steady>=2){steady=0;$('reconnect').click()}},700);
+// Only the game's window: the viewer's stage becomes so large that the window fills this Deck, and the rest is
+// cut away. The pointer still meets what it's over, as the viewer measures its stage itself.
+const cut=()=>{const c=only(),k=c?[...c,innerWidth,innerHeight].join():'';if(k===cutKey)return;cutKey=k;const z=st.style;
+ if(!c){for(const p of ['left','top','right','bottom','width','height','clipPath'])z[p]='';return}
+ const [x,y,w,h,W,H]=c,s=Math.min(innerWidth/w,innerHeight/h),px=n=>n+'px';z.right=z.bottom='auto';z.width=px(W*s);z.height=px(H*s);
+ z.left=px((innerWidth-w*s)/2-x*s);z.top=px((innerHeight-h*s)/2-y*s);z.clipPath='inset('+[y,W-x-w,H-y-h,x].map(n=>px(n*s)).join(' ')+')'};
+addEventListener('resize',cut);
 // The PC's screen for this stream: as it is, matched to this Deck, or an extra one of the Deck's size.
 let made='',asked=false,screenSays='';
 const cur=()=>decodeURIComponent(location.pathname.split('/')[2]||'');
@@ -348,7 +417,7 @@ const fit=async()=>{if(asked||!o.screen||o.screen==='same'||!up()||sessionStorag
    window.__trKeep=1;location.assign('/display/'+encodeURIComponent(d.id));return}
   if(!h.displayModes){screenSays='this PC can\'t change its screen size';return}
   const d=(h.displays||[]).find(d=>d.id===cur());
-  if(h.platform==='linux'&&d&&!d.isVirtual){screenSays='TailRemote on Linux can only resize extra screens';return}
+  if(h.platform==='linux'&&d&&!d.isVirtual)return; // the helper does
   await api('/api/displays/'+encodeURIComponent(cur())+'/mode','POST',{...size,sessionID:sid()});made='match';screenSays='matched'}
  catch(e){const m=String(e.message||e);screenSays=/^4(04|22)/.test(m)?'this PC can\'t change its screen size':m}};
 setInterval(fit,700);
@@ -377,13 +446,15 @@ window.trPanel={official:true,send:()=>false,exit:async()=>{await Promise.race([
  // The PC's screens, and another one in this stream. The page is loaded again for it, as the viewer's own links do.
  screens:async()=>((await api('/api/status')).displays||[]).map(d=>({id:String(d.id),name:String(d.name||d.id),w:d.width,h:d.height,extra:!!d.isVirtual,main:!!d.primary,on:String(d.id)===cur()})),
  show:async id=>{if(id===cur())return 1;if(made==='match')await undo();sessionStorage.setItem('tr.picked','1');window.__trKeep=1;location.assign('/display/'+encodeURIComponent(id));return 1},
+ // TailRemote's picture stands still when its screen changes size: a new stream has it again.
+ says:(t,again)=>{screenSays=t;if(again)setTimeout(()=>$('reconnect').click(),500);return 1},windowOnly:on=>{winOn=!!on;cut();return 1},shown:()=>({window:only(),lines:sent}),
  streamSettings:()=>limits,setStreamSettings:x=>{Object.assign(limits,x);push();return limits},
  status:()=>({connected:up(),steam:S.steam,path:location.pathname,app:S.app,gameRunning:S.running,gameState:S.game,screen:screenSays}),
  // From the plugin: what the helper on the PC says about the game.
- game:(app,g)=>{S.app=app||'';if(!g)return 1;const st=g.state;S.running=st==='running'&&g.onScreen!==false;if(S.running)S.game=null;
+ game:(app,g)=>{S.app=app||'';if(!g)return 1;const st=g.state;S.running=st==='running'&&g.onScreen!==false;win=g.window||null;cut();if(S.running)S.game=null;
   tell('task',g.step);tell('prompt',g.prompt);const v2=g.steam?JSON.stringify(g.steam):'';if(v2&&v2!==S.steamSays){S.steamSays=v2;say({...g.steam,state:'steam'})}skip(st==='shaders');const d=JSON.stringify([st,g.done,g.total]);
   if(d!==S.last){S.last=d;if(['downloading','not-installed','launching','busy','shaders','not-started'].includes(st)){S.game={state:st,done:g.done,total:g.total,running:g.running};say(S.game)}}if(S.skip){S.skip=false;return 2}return 1},setGain:boost,
- big:on=>{S.steam=!!on;return 1}};
+ big:on=>{S.steam=!!on;cut();return 1}};
 return 2})(%s)"""
 
 

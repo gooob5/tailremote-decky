@@ -29,6 +29,8 @@ type server struct {
 	steam *steam
 	input *inputHub
 	name  string
+	mode  *screenMode
+	mic   *micHub
 }
 
 func configDir() string {
@@ -60,7 +62,7 @@ func main() {
 		}
 	}
 	name, _ := os.Hostname()
-	s := &server{auth: newAuth(*direct), steam: newSteam(), input: newInputHub(openFirst, openPad), name: name}
+	s := &server{auth: newAuth(*direct), steam: newSteam(), input: newInputHub(openFirst, openPad), name: name, mode: newScreenMode(), mic: newMicHub()}
 	if *check {
 		b, _ := json.MarshalIndent(s.status(), "", " ")
 		fmt.Println(string(b))
@@ -75,7 +77,15 @@ func main() {
 	s.steam.os.frames(0, "")
 	s.steam.recall()
 	s.input.tap = s.steam.rec.pad
-	s.input.here = newDesk()
+	desk := newDesk()
+	s.input.here = func(on bool) {
+		if desk != nil {
+			desk(on)
+		}
+		if !on {
+			go s.mode.restore()
+		}
+	}
 	go s.steam.rec.state()                // looks once whether this PC can
 	go s.steam.os.settings("restore", "") // left over when this PC went off during a game
 	srv := &http.Server{Handler: s.handler(), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16 << 10}
@@ -86,12 +96,15 @@ func main() {
 		log.Printf("serve: %v", err)
 	}
 	s.input.closeAll()
+	s.mic.close()
+	s.mode.restore()
 	s.steam.rec.stop("disconnect")
 }
 
 func (s *server) status() map[string]any {
 	return map[string]any{"helper": Version, "name": s.name, "platform": runtime.GOOS, "steam": s.steam.found(),
-		"controllers": padSupport(), "game": s.steam.state(), "recording": s.steam.rec.state()}
+		"controllers": padSupport(), "game": s.steam.state(), "recording": s.steam.rec.state(),
+		"microphone": s.mic.can(), "screenSize": s.mode.can()}
 }
 
 func reply(w http.ResponseWriter, code int, v any) {
@@ -123,6 +136,17 @@ func (s *server) handler() http.Handler {
 			return
 		}
 		reply(w, 200, map[string]any{"ok": true, "game": s.steam.state()})
+	})
+	mux.HandleFunc("POST /v1/frames", func(w http.ResponseWriter, r *http.Request) {
+		var q struct {
+			FPS int `json:"fps"`
+		}
+		if json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&q) != nil {
+			reply(w, 400, map[string]any{"error": "bad request"})
+			return
+		}
+		s.steam.setFrames(q.FPS)
+		reply(w, 200, map[string]any{"ok": true})
 	})
 	mux.HandleFunc("POST /v1/close", func(w http.ResponseWriter, r *http.Request) {
 		var q struct {
@@ -191,6 +215,36 @@ func (s *server) handler() http.Handler {
 		}
 		reply(w, 200, map[string]any{"ok": true})
 	})
+	// The streamed screen in another size, until the stream ends; without a screen: its own size again.
+	mux.HandleFunc("POST /v1/screen", func(w http.ResponseWriter, r *http.Request) {
+		var q struct {
+			Screen string `json:"screen"`
+			W      int    `json:"w"`
+			H      int    `json:"h"`
+		}
+		if json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&q) != nil || q.Screen != "" && (q.W < 640 || q.H < 360 || q.W > 8192 || q.H > 8192) {
+			reply(w, 400, map[string]any{"error": "bad size"})
+			return
+		}
+		if q.Screen == "" {
+			s.mode.restore()
+			reply(w, 200, map[string]any{"ok": true})
+			return
+		}
+		if !s.input.connected() { // its end is what gives the screen its size back
+			reply(w, 409, map[string]any{"error": "the Deck's controls aren't connected"})
+			return
+		}
+		size, err := s.mode.set(q.Screen, strconv.Itoa(q.W), strconv.Itoa(q.H))
+		if err != nil {
+			log.Printf("screen size: %v", err)
+			reply(w, 409, map[string]any{"error": err.Error()})
+			return
+		}
+		log.Printf("screen size: %s", size)
+		reply(w, 200, map[string]any{"ok": true, "size": size})
+	})
+	mux.HandleFunc("GET /v1/mic", s.mic.serve)
 	mux.HandleFunc("GET /v1/input", s.input.serve)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Never for web pages: a browser can't send this header to another site without asking first,

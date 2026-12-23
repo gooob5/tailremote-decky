@@ -295,29 +295,43 @@ func newInputHub(first func(func([]byte), rumbleFn) (firstPad, error), pad func(
 		now: func() int64 { return time.Since(t0).Milliseconds() + 1 }}
 }
 
-func (h *inputHub) serve(w http.ResponseWriter, r *http.Request) {
+// The connection itself, for something that isn't a question and its answer; nil when it was refused.
+func upgrade(w http.ResponseWriter, r *http.Request) (net.Conn, *bufio.Reader) {
 	if r.Header.Get("Upgrade") != "tailremote-deck" {
 		reply(w, 426, map[string]any{"error": "upgrade needed"})
-		return
+		return nil, nil
 	}
 	hj, ok := w.(http.Hijacker)
 	if !ok {
 		reply(w, 500, map[string]any{"error": "no stream"})
-		return
+		return nil, nil
 	}
 	c, rw, err := hj.Hijack()
 	if err != nil {
-		return
+		return nil, nil
 	}
-	defer c.Close()
 	_ = c.SetDeadline(time.Time{})
 	if t, ok := c.(*net.TCPConn); ok {
 		_ = t.SetNoDelay(true)
 	}
 	if _, err := io.WriteString(c, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: tailremote-deck\r\n\r\n"); err != nil {
-		return
+		c.Close()
+		return nil, nil
 	}
-	h.run(c, rw.Reader)
+	return c, rw.Reader
+}
+
+func (h *inputHub) serve(w http.ResponseWriter, r *http.Request) {
+	if c, rd := upgrade(w, r); c != nil {
+		defer c.Close()
+		h.run(c, rd)
+	}
+}
+
+func (h *inputHub) connected() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.conn != nil
 }
 
 func (h *inputHub) run(c net.Conn, r *bufio.Reader) {

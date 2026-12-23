@@ -215,7 +215,7 @@ func TestLaunchQuestion(t *testing.T) {
 		t.Fatal("on screen too early")
 	}
 	soon(t, "on screen", func() bool { return s.state()["onScreen"] == true })
-	soon(t, "the frame limit", func() bool { d.mu.Lock(); defer d.mu.Unlock(); return d.limit == 60 })
+	soon(t, "the frame limit", func() bool { d.mu.Lock(); defer d.mu.Unlock(); return d.limit == 30 })
 	if b, _ := os.ReadFile(s.note); string(b) != "10" {
 		t.Fatal(string(b))
 	}

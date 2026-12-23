@@ -254,6 +254,33 @@ class Direct(Base):
         M.HOST.helper = None
         self.assertIn("Helper", M.HOST.launch("ws", "10", False)[1])
 
+    def test_extras(self):
+        self.use("ABC123")
+        M._eval = lambda ws, js: "DP-1" if "location" in js else 1
+        M.HOST.settle()
+        h, asked, mics = M.HOST.helper, [], []
+        h.screen = lambda name="", w=0, h=0: asked.append(name) or ("1280x720", "")
+        M.trhelper.Mic, was = lambda *a: mics.append(1) or types.SimpleNamespace(close=lambda: mics.append(0)), M.trhelper.Mic
+        try:
+            h.info.update(microphone=True, screenSize=True)
+            M._save_host_cfg(screen="match", mic=True)
+            M.HOST.extras("ws")
+            self.assertEqual((asked, mics), ([], []))  # not before the controls are connected: their end puts it back
+            up = threading.Event()
+            up.set()
+            M.HOST.link = types.SimpleNamespace(up=up, close=lambda: None)
+            M.HOST.extras("ws")
+            M.HOST.extras("ws")
+            self.assertEqual((asked, mics), (["DP-1"], [1]))
+            M._save_host_cfg(mic=False)
+            M.HOST.extras("ws")
+            self.assertEqual(mics, [1, 0])
+            M.HOST.close_link()
+            self.wait(lambda: asked == ["DP-1", ""])
+            M._save_host_cfg(screen="same")
+        finally:
+            M.trhelper.Mic = was
+
     def wait(self, f):
         for _ in range(300):
             if f():

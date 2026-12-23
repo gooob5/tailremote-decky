@@ -385,10 +385,11 @@ func (plainOS) window() bool                             { return false }
 func (plainOS) frames(int, string)                       {}
 func (plainOS) settings(_, _ string)                     {}
 func (plainOS) place(string, bool, map[uint32]bool) bool { return true }
+func (plainOS) where(string) []int                       { return nil }
 func (plainOS) startOwn(_ string) error                  { return errNotOwn }
 
 func (s *steam) setFrames(fps int) {
-	if fps < 60 { // TailRemote never sends fewer
+	if fps < 30 { // no limit asked for: TailRemote's own
 		fps = 60
 	}
 	s.mu.Lock()

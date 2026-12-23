@@ -46,8 +46,9 @@ const artDone = callable<[], void>("art_done");
 const saveIcon = callable<[string, string], string>("save_icon");
 const logRemote = callable<[string], void>("log");
 const setGain = callable<[number], string>("set_gain");
-type Limits = { fps: number; mbps: number; height: number; official?: boolean };
+type Limits = { fps: number; mbps: number; height: number; official?: boolean; window?: boolean; mic?: boolean };
 const streamLimits = callable<[Partial<Limits> | null], Limits>("stream_limits");
+const streamSwitch = callable<["window" | "mic", boolean], Limits>("stream_switch");
 const recording = callable<[boolean | null], boolean | null>("recording");
 const markProblem = callable<[string], boolean>("mark_problem");
 const promptGet = callable<[], any>("prompt_get");
@@ -369,7 +370,7 @@ const shortcutRunning = () => {
 // the PC's Steam stops a launch for a EULA or a launch option: the host sends the details,
 // the Deck shows Steam's own streaming dialog (streamingStore, as Remote Play does), and the
 // answer Steam's dialog would send to the streaming host is caught and sent to the PC instead.
-const TR_VERSION = "1.21.0";
+const TR_VERSION = "1.22.0";
 const SWRAP = ["AcceptStreamingEULA", "StreamingSetLaunchOption", "StreamingContinueStreamGame", "CancelStreamGame", "StreamingCancelStreamGame", "StreamingSetCloudConflictResolution"];
 // the PC's cloud-save times from Steam's action details: any number field named like local/remote time.
 function cloudTimes(d: any): { local: number; remote: number } | null {
@@ -959,8 +960,8 @@ function HostSettings({ onHost }: { onHost: () => void }) {
           <DropdownItem
             label="The PC's screen"
             description={screen === "match" ? "Changed while you stream, if the PC can; put back afterwards" : screen === "virtual" ? "For desktop work: games usually open on the PC's main screen" : undefined}
-            rgOptions={now.platform === "linux" ? SCREENS.filter((x) => x.data !== "match") : SCREENS /* on Linux, TailRemote resizes extra screens only */}
-            selectedOption={now.platform === "linux" && screen === "match" ? "same" : screen}
+            rgOptions={SCREENS}
+            selectedOption={screen}
             onChange={async (o: any) => setScreen(await screenMode(o.data).catch(() => screen))}
           />
         </PanelSectionRow>
@@ -1024,11 +1025,26 @@ function StreamLimits() {
       />
     </PanelSectionRow>
   );
+  const toggle = (key: "window" | "mic", label: string, description: string) => (
+    <PanelSectionRow>
+      <ToggleField
+        label={label}
+        description={description}
+        checked={!!v[key]}
+        onChange={(on: boolean) => {
+          setV({ ...v, [key]: on });
+          streamSwitch(key, on).then(setV).catch(() => say("Couldn't save the stream setting"));
+        }}
+      />
+    </PanelSectionRow>
+  );
   return (
     <PanelSection title="Stream quality">
-      {row("fps", "Frame rate limit", FPS)}
+      {row("fps", "Frame rate limit", FPS, v.official ? "Limits the game itself on Linux PCs with MangoHud" : undefined)}
       {row("mbps", "Bandwidth limit", BANDWIDTH)}
-      {!v.official && row("height", "Resolution limit", RESOLUTION, "Frame rate and resolution change with the next stream")}
+      {row("height", "Resolution limit", RESOLUTION, v.official ? undefined : "Frame rate and resolution change with the next stream")}
+      {v.official && toggle("window", "Only the game's window", "For games that don't fill the PC's screen")}
+      {v.official && toggle("mic", "This Deck's microphone", `Linux PCs: ${host()} uses it while you stream. Headphones keep the game's sound out of it`)}
     </PanelSection>
   );
 }

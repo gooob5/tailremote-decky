@@ -25,6 +25,7 @@ type steamOS interface {
 	frames(limit int, rec string)                             // the most frames a second a game should draw, 0: any; rec: note them there
 	settings(verb, app string)                                // the Deck's settings for a game: apply, watch, restore
 	place(screen string, big bool, seen map[uint32]bool) bool // bring the game's, or Big Picture's, window to the streamed screen
+	where(screen string) []int                                // the part of that screen the game's window covers, nil: all of it
 	startOwn(app string) error                                // an app that isn't started through Steam, or errNotOwn
 }
 
@@ -212,7 +213,7 @@ func (s *steam) state() map[string]any {
 	if app != "" && sameApp(now, app) {
 		s.started = true
 	}
-	started, failed, step := s.started, s.failed, s.step
+	started, failed, step, screen := s.started, s.failed, s.step, s.screen
 	r := map[string]any{"running": now, "app": app}
 	if app != "" {
 		r["onScreen"] = s.onScreen
@@ -231,6 +232,11 @@ func (s *steam) state() map[string]any {
 	}
 	s.mu.Unlock()
 	r["steamRunning"] = s.os.running()
+	if screen != "" && app != "" && sameApp(now, app) {
+		if w := s.os.where(screen); w != nil {
+			r["window"] = w
+		}
+	}
 	if app == "" {
 		return r
 	}

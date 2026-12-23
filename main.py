@@ -1213,7 +1213,7 @@ LAUNCH = "(" + FRESH + ", trPanel.launchApp('%s', %s))"
 PROMPTHOOK = "window.__trPromptHook?1:(window.__trPromptHook=1,window.addEventListener('tailremote-game-state',e=>{const d=e.detail||{};if(d.state==='prompt')window.__trPrompt=d}),2)"
 ANSWER = "window.trPanel && trPanel.send ? trPanel.send(%s) : false"
 # Questions the Steam Deck answers in its own Remote Play dialogs; others show the PC's screen.
-VERSION = "1.21.0"
+VERSION = "1.22.0"
 NATIVE = ("ShowEula", "ShowLaunchOption", "SynchronizingCloud")
 # A question Steam on the PC is waiting on: fades after 7 s, as it lies over the top of the question.
 ASK = "(()=>{let b=document.getElementById('tr-ask');if(!b){b=document.createElement('div');b.id='tr-ask';b.style.cssText='position:fixed;left:50%%;top:14px;transform:translateX(-50%%);z-index:2147483647;background:rgba(14,20,27,.94);color:#fff;font:500 17px Motiva Sans,Arial,sans-serif;padding:12px 18px;border-radius:6px;max-width:84%%;text-align:center;pointer-events:none;box-shadow:0 4px 18px rgba(0,0,0,.5);border-left:4px solid #1a9fff';document.body.appendChild(b)}b.textContent=%s;b.style.transition='opacity .6s';b.style.opacity=1;clearTimeout(b.__t);b.__t=setTimeout(()=>{b.style.opacity=0},7000);return 1})()"
@@ -1307,7 +1307,7 @@ HOST_CFG = os.path.join(decky.DECKY_PLUGIN_SETTINGS_DIR, "host.json")
 # (None: not known). All three are filled in by the search below.
 # official: it runs the official TailRemote (games and controllers go through the helper beside it);
 # direct: reached on the home network without Tailscale: {ip, port, code}. dns is then "direct:" and its name.
-HOST_DEFAULT = {"name": "", "label": "", "mac": "", "dns": "", "auto": False, "steam": None, "official": False, "direct": None, "screen": "same"}
+HOST_DEFAULT = {"name": "", "label": "", "mac": "", "dns": "", "auto": False, "steam": None, "official": False, "direct": None, "screen": "same", "window": True, "mic": False}
 
 def _host_cfg():
     try:
@@ -1673,6 +1673,7 @@ class _Host:
     and controllers go through the helper; with TailRemote that has Steam support nothing here does anything."""
     def __init__(self):
         self.official, self.helper, self.link = False, None, None
+        self.mic, self.fitted = None, ""
         self.app, self.ran, self.big, self.leave, self.back = "", False, False, False, ""
         self.known = 0.0
 
@@ -1712,7 +1713,7 @@ class _Host:
         if not self.official:
             return
         lim = _limits()
-        o = {"back": self.back or _picker_url(), "screen": _host_cfg().get("screen") or "same", "w": 1280, "h": 800, "limits": {"fps": lim["fps"], "mbps": lim["mbps"]}}
+        o = {"back": self.back or _picker_url(), "screen": _host_cfg().get("screen") or "same", "w": 1280, "h": 800, "limits": lim, "window": _host_cfg()["window"] is not False, "linux": bool(self.helper) and self.helper.info.get("platform") == "linux"}
         r = _eval(ws, trhelper.SHIM % json.dumps(o))
         if r == 2:
             LOG.info("page: the official viewer is ready for the plugin")
@@ -1727,9 +1728,41 @@ class _Host:
         return self.link
 
     def close_link(self):
+        self.release()
         if self.link:
             self.link.close()
             self.link = None
+
+    def release(self):
+        """The PC's own screen size and microphone again."""
+        if self.mic:
+            self.mic.close()
+            self.mic = None
+        if self.fitted and self.helper:
+            threading.Thread(target=self.helper.screen, daemon=True).start()
+        self.fitted = ""
+
+    def extras(self, ws):
+        """What the settings ask of the PC while its picture is here: the screen's size, and a microphone."""
+        if not self.helper or not self.link or not self.link.up.is_set():
+            return
+        cfg, info = _host_cfg(), self.helper.info
+        if cfg["mic"] is True and info.get("microphone"):
+            if not self.mic:
+                self.mic = trhelper.Mic(self.helper, ["parec", "--format=s16le", "--rate=48000", "--channels=1", "--latency-msec=20"], _run_env())
+        elif self.mic:
+            self.mic.close()
+            self.mic = None
+        name = self.streamed(ws) if cfg.get("screen") == "match" and info.get("screenSize") else ""
+        if name != self.fitted:
+            if name:
+                size, why = self.helper.screen(name, 1280, 800)
+                LOG.info("screen: %s", size or why)
+                _eval(ws, "trPanel.says(%s,%s)" % (json.dumps("matched" if size else why), "true" if size else "false"))
+            else:
+                self.helper.screen()
+                _eval(ws, "trPanel.says('',true)")
+            self.fitted = name
 
     def streamed(self, ws):
         """The name of the PC's screen in the picture."""
@@ -2397,6 +2430,7 @@ class Plugin:
                     continue
                 away, ws = 0, v["webSocketDebuggerUrl"]
                 await asyncio.to_thread(HOST.page, ws)
+                await asyncio.to_thread(HOST.extras, ws)
                 if HOST.leave:
                     HOST.leave = False
                     LOG.info("helper: View + Menu held")
@@ -2580,6 +2614,8 @@ class Plugin:
         Bandwidth changes a running stream at once, the others count from the next one."""
         if isinstance(value, dict):
             _save_host_cfg(stream={**_limits(), **{k: value[k] for k in ("fps", "mbps", "height") if k in value}})
+            if "fps" in value and HOST.official and HOST.app and HOST.helper:
+                await asyncio.to_thread(HOST.helper.frames, _limits()["fps"])
             v = _find(await asyncio.to_thread(_pages), True)
             if v:
                 try:
@@ -2587,7 +2623,18 @@ class Plugin:
                 except Exception as e:
                     LOG.info("stream limits: %s", e)
             LOG.info("stream limits: %s", _limits())
-        return {**_limits(), "official": _host_cfg()["official"]}
+        cfg = _host_cfg()
+        return {**_limits(), "official": cfg["official"], "window": cfg["window"] is not False, "mic": cfg["mic"] is True}
+
+    async def stream_switch(self, name, on):
+        """window: only the game's window in the picture; mic: this Deck's microphone on the PC."""
+        if name in ("window", "mic"):
+            _save_host_cfg(**{name: bool(on)})
+            LOG.info("%s: %s", name, "on" if on else "off")
+            v = _find(await asyncio.to_thread(_pages), True)
+            if v and name == "window":
+                await asyncio.to_thread(_eval, v["webSocketDebuggerUrl"], "window.trPanel?.windowOnly ? trPanel.windowOnly(%s) : 0" % ("true" if on else "false"))
+        return await self.stream_limits()
 
     async def pads(self, items):
         """The controllers this Deck's Steam has, other than its own; from the frontend, on every change."""

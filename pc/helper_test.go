@@ -194,7 +194,7 @@ func TestAskTailRemote(t *testing.T) {
 }
 
 func TestNotForBrowsers(t *testing.T) {
-	s := &server{auth: newAuth(1), steam: &steam{os: &fakeSteam{dir: "x"}}, input: newInputHub(nil, nil)}
+	s := &server{auth: newAuth(1), steam: &steam{os: &fakeSteam{dir: "x"}}, input: newInputHub(nil, nil), mode: &screenMode{}, mic: &micHub{}}
 	s.auth.self = func() (string, error) { return "1", nil }
 	s.auth.whois = func(string) (string, error) { return "1", nil }
 	for _, h := range []map[string]string{{}, {"X-TailRemote-Deck": "1", "Origin": "https://evil.example"}} {
