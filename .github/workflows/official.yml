@@ -52,12 +52,12 @@ jobs:
             Start-Process .\helper.exe -ArgumentList '--log helper.log' -WindowStyle Hidden
             $chrome = @("$env:ProgramFiles\Google\Chrome\Application\chrome.exe", "${env:ProgramFiles(x86)}\Google\Chrome\Application\chrome.exe", "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
             $env:PYTHONIOENCODING = 'utf-8'
-            cmd /c "python tests\official.py $url windows ""$chrome"" >> out.txt 2>&1"
+            cmd /c "python tests\official.py $url windows ""$chrome"" > py.txt 2>&1"
             $rc = $LASTEXITCODE
           } catch { $rc = 1; "$_ ($($_.InvocationInfo.ScriptLineNumber))" | Out-File -Append out.txt }
-          Get-Content out.txt
+          Get-Content out.txt, py.txt -ErrorAction SilentlyContinue
           # Shown on the run's page to everyone; the log needs a GitHub account.
-          $l = (@(Tail out.txt) + @(Tail helper.log)) -replace 'http://\S+', 'http://...' -join '%0A'
+          $l = (@(Tail out.txt) + @(Tail py.txt) + @(Tail helper.log)) -replace 'http://\S+', 'http://...' -join '%0A'
           Write-Host "::$(if ($rc) { 'error' } else { 'notice' })::$l"
           exit $rc
 

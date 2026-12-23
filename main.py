@@ -1833,6 +1833,22 @@ class Plugin:
             LOG.info("screen: %s", value)
         return _host_cfg().get("screen") or "same"
 
+    async def screens(self, show=""):
+        """The PC's screens, when the official TailRemote is streaming one of them; show: stream this one instead."""
+        v = _find(await asyncio.to_thread(_pages), True)
+        if not v or not HOST.official:
+            return []
+        ws = v["webSocketDebuggerUrl"]
+        try:
+            if show:
+                LOG.info("screen: another one chosen")
+                await asyncio.to_thread(_eval, ws, "window.trPanel?.show ? trPanel.show(%s) : 0" % json.dumps(str(show)[:200]))
+            r = await asyncio.to_thread(_eval, ws, "window.trPanel?.screens ? trPanel.screens() : []")
+            return r if isinstance(r, list) else []
+        except Exception as e:
+            LOG.info("screens: %s", e)
+            return []
+
     async def setup_state(self):
         """What the set-up still needs. running: the step it's at."""
         return {"launcher": os.access(LAUNCHER, os.X_OK) and os.path.exists(os.path.join(SHARE, "picker.py")),

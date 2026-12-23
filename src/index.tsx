@@ -1122,6 +1122,38 @@ function Recording({ streaming }: { streaming: boolean }) {
   );
 }
 
+// The official TailRemote streams one of the PC's screens, and a game or Big Picture can open on another.
+type Screen = { id: string; name: string; w: number; h: number; extra: boolean; main: boolean; on: boolean };
+const getScreens = callable<[string], Screen[]>("screens");
+function Screens() {
+  const [list, setList] = useState<Screen[]>([]);
+  useEffect(() => {
+    let live = true;
+    const tick = () => getScreens("").then((x) => live && x.length && setList(x)).catch(() => {});
+    tick();
+    const t = setInterval(tick, 4000);
+    return () => {
+      live = false;
+      clearInterval(t);
+    };
+  }, []);
+  if (list.length < 2) return null;
+  return (
+    <PanelSectionRow>
+      <DropdownItem
+        label={`${host()}'s screen`}
+        description="If the game opened on another one"
+        rgOptions={list.map((x) => ({ data: x.id, label: `${x.name}${x.main ? ", main" : x.extra ? ", extra" : ""} (${x.w}x${x.h})` }))}
+        selectedOption={list.find((x) => x.on)?.id}
+        onChange={(o: any) => {
+          setList(list.map((x) => ({ ...x, on: x.id === o.data })));
+          getScreens(o.data).catch(() => say("Couldn't change the screen"));
+        }}
+      />
+    </PanelSectionRow>
+  );
+}
+
 function Content() {
   const [st, setSt] = useState<Status>({ page: "none", connected: false, steam: false });
   const [ready, setReady] = useState(true);
@@ -1190,6 +1222,7 @@ function Content() {
       <StreamLimits />
       {st.page === "viewer" && (
         <PanelSection title="Stream">
+          <Screens />
           {st.steam && (
             <PanelSectionRow>
               <ButtonItem layout="below" onClick={run("guide", `Opened ${host()}'s Steam menu`)}>{host()} Steam menu</ButtonItem>

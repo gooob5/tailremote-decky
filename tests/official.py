@@ -47,6 +47,18 @@ def until(f, seconds=30):
 code, ip, port = T.clean_code(url)
 check("the address with its code is understood", bool(code and ip and port), (len(code), port))
 check("a wrong code is refused", M._probe_direct({"ip": ip, "port": port, "code": "WRONG2"}) == "code")
+def raw(timeout=20):
+    t = time.monotonic()
+    q = urllib.request.Request(f"http://{ip}:{port}/api/status", headers={"Cookie": "tr_auth=" + code})
+    try:
+        with urllib.request.urlopen(q, timeout=timeout) as a:
+            says = f"{a.status}, {len(a.read())} bytes"
+    except Exception as e:
+        says = f"{e}"
+    return f"{says} after {time.monotonic() - t:.1f} s"
+
+
+print("      its status:", raw(), "; again:", raw())
 h = until(lambda: M._probe_direct({"ip": ip, "port": port, "code": code}))
 h = h if isinstance(h, dict) else {}
 check("it answers, and is the official one", h.get("official") is True and h.get("platform") == platform, {k: h.get(k) for k in ("platform", "official", "helper", "steam", "controller")})
@@ -79,6 +91,14 @@ if chrome:
             check("and moves on", bool(until(lambda: M._eval(ws, n) > a, 15)), f"{a}, then {M._eval(ws, n)} frames")
             M._eval(ws, "trPanel.game('10',{state:'downloading',done:1,total:2}),1")
             check("a game's state reaches the page", (M._eval(ws, "trPanel.status()") or {}).get("gameState", {}).get("state") == "downloading")
+            screens = M._eval(ws, "trPanel.screens()") or []
+            check("its screens are listed", sum(x["on"] for x in screens) == 1, [(x["w"], x["h"], x["on"]) for x in screens])
+            other = next((x for x in screens if not x["on"]), None)
+            if other:
+                M._eval(ws, f"trPanel.show({json.dumps(other['id'])})")
+                until(lambda: M._eval(ws, T.SHIM % json.dumps(o)) == 2)
+                check("another one can be shown", bool(until(lambda: M._eval(ws, "trPanel.status().connected && trPanel.screens()"))) and
+                      next(x["on"] for x in M._eval(ws, "trPanel.screens()") if x["id"] == other["id"]))
             M._eval(ws, "trPanel.exit(),1")
             check("leaving goes back", bool(until(lambda: not any(p["url"].startswith("http://" + ip) for p in json.load(urllib.request.urlopen("http://127.0.0.1:9333/json", timeout=3))), 10)))
     finally:

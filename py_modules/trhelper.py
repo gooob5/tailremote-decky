@@ -321,7 +321,7 @@ setInterval(()=>{if(up()&&sid()!==shown)push()},1000);
 // The PC's screen for this stream: as it is, matched to this Deck, or an extra one of the Deck's size.
 let made='',asked=false,screenSays='';
 const cur=()=>decodeURIComponent(location.pathname.split('/')[2]||'');
-const fit=async()=>{if(asked||!o.screen||o.screen==='same'||!up())return;asked=true;
+const fit=async()=>{if(asked||!o.screen||o.screen==='same'||!up()||sessionStorage.getItem('tr.picked'))return;asked=true;
  try{const h=await api('/api/status'),mac=h.platform==='macos',w=o.w||1280,t=o.h||800,size=mac?{width:w,height:t,hiDPI:false}:{width:w,height:t};
   if(o.screen==='virtual'){if(!h.virtualDisplays){screenSays='no virtual displays on this PC';return}
    if((h.displays||[]).some(d=>d.isVirtual&&d.id===cur())){return}
@@ -333,13 +333,16 @@ const fit=async()=>{if(asked||!o.screen||o.screen==='same'||!up())return;asked=t
   await api('/api/displays/'+encodeURIComponent(cur())+'/mode','POST',{...size,sessionID:sid()});made='match';screenSays='matched'}
  catch(e){const m=String(e.message||e);screenSays=/^4(04|22)/.test(m)?'this PC can\'t change its screen size':m}};
 setInterval(fit,700);
-const undo=async()=>{const id=sessionStorage.getItem('tr.made');sessionStorage.removeItem('tr.made');
+const undo=async()=>{const id=sessionStorage.getItem('tr.made');sessionStorage.removeItem('tr.made');sessionStorage.removeItem('tr.picked');
  const opt=(m,b)=>({method:m,keepalive:true,headers:{'Content-Type':'application/json'},body:b});
  if(id)await fetch('/api/displays/'+encodeURIComponent(id),opt('DELETE')).catch(()=>{});
  else if(made==='match')await fetch('/api/displays/'+encodeURIComponent(cur())+'/mode',opt('POST',JSON.stringify({restore:true,sessionID:sid()}))).catch(()=>{})};
 const say=d=>window.dispatchEvent(new CustomEvent('tailremote-game-state',{detail:d}));
 window.trPanel={official:true,send:()=>false,exit:async()=>{await Promise.race([undo(),new Promise(r=>setTimeout(r,1500))]);if(o.back)location.assign(o.back);else window.close()},
  guide:()=>false,closeGame:()=>false,launchApp:(app,force)=>false,fresh:app=>{S.app=app;S.last='';S.running=false;S.game=null;return 1},
+ // The PC's screens, and another one in this stream. The page is loaded again for it, as the viewer's own links do.
+ screens:async()=>((await api('/api/status')).displays||[]).map(d=>({id:String(d.id),name:String(d.name||d.id),w:d.width,h:d.height,extra:!!d.isVirtual,main:!!d.primary,on:String(d.id)===cur()})),
+ show:async id=>{if(id===cur())return 1;if(made==='match')await undo();sessionStorage.setItem('tr.picked','1');window.__trKeep=1;location.assign('/display/'+encodeURIComponent(id));return 1},
  streamSettings:()=>limits,setStreamSettings:x=>{Object.assign(limits,x);push();return limits},
  status:()=>({connected:up(),steam:S.steam,path:location.pathname,app:S.app,gameRunning:S.running,gameState:S.game,screen:screenSays}),
  // From the plugin: what the helper on the PC says about the game.
