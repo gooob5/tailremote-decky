@@ -60,8 +60,10 @@ def main(d, screen=""):
         try:
             n = node(bus, screen or main_screen(bus), closed)
             now["take"] = take = subprocess.Popen(["gst-launch-1.0", "-q", "pipewiresrc", "path=%d" % n, "do-timestamp=true", "keepalive-time=500", "!",
-                                                   # Unlimited, GNOME draws every screen frame twice over and the stream gets 10 pictures a second.
-                                                   "video/x-raw,max-framerate=%d/1" % FPS, "!",
+                                                   # Never ask GNOME for fewer pictures than the game draws: for each one that comes too
+                                                   # early it draws the screen once more, and the stream gets 35 repeats a second at uneven
+                                                   # times. So all are taken, and most dropped here before any work is done on them.
+                                                   "videorate", "drop-only=true", "max-rate=%d" % FPS, "!", "queue", "max-size-buffers=2", "leaky=downstream", "!",
                                                    "videorate", "!", "video/x-raw,framerate=%d/1" % FPS, "!", "videoscale", "add-borders=true", "!", "videoconvert", "!",
                                                    "video/x-raw,format=NV12,width=%d,height=%d,pixel-aspect-ratio=1/1" % (W, H), "!", "fdsink", "fd=1"], stdout=subprocess.PIPE)
         except Exception as e:  # the screen is between two sizes

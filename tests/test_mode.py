@@ -22,6 +22,11 @@ class Pick(unittest.TestCase):
     def test_nothing_big_enough(self):
         self.assertIsNone(pick([m(800, 600, 60)], 1280, 800))
 
+    def test_the_recorder_doesnt_disturb_the_stream(self):
+        # A limit on GNOME's side makes it repeat pictures in the stream: 95 a second for a game's 60.
+        src = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "pc", "games", "trscreen.py")).read()
+        self.assertNotIn("max-framerate", src)
+
 
 if __name__ == "__main__":
     unittest.main()
