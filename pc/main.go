@@ -74,6 +74,7 @@ func main() {
 	}
 	log.Printf("TailRemote Deck Helper %s on port %d (steam %v, controllers %q)", Version, *port, s.steam.found(), padSupport())
 	s.steam.rec.leftover()
+	go watchScreenPermission()
 	s.steam.os.frames(0, "")
 	s.steam.recall()
 	s.input.tap = s.steam.rec.pad

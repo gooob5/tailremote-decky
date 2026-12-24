@@ -46,6 +46,8 @@ def main(d, screen=""):
     n = node(bus, screen or main_screen(bus))
     enc = encoder()
     take = subprocess.Popen(["gst-launch-1.0", "-q", "pipewiresrc", "path=%d" % n, "do-timestamp=true", "keepalive-time=500", "!",
+                             # Unlimited, GNOME draws every screen frame twice over and the stream gets 10 pictures a second.
+                             "video/x-raw,max-framerate=%d/1" % FPS, "!",
                              "videorate", "!", "video/x-raw,framerate=%d/1" % FPS, "!", "videoscale", "add-borders=true", "!", "videoconvert", "!",
                              "video/x-raw,format=NV12,width=%d,height=%d,pixel-aspect-ratio=1/1" % (W, H), "!", "fdsink", "fd=1"], stdout=subprocess.PIPE)
     first = take.stdout.read1(65536)
