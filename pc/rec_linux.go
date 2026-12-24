@@ -15,18 +15,20 @@ import (
 )
 
 // Recordings of game streams, to find out afterwards what went wrong in one: the Deck's numbers and log lines,
-// its controls, Steam's steps, and this PC's load, logs and the game's own logs. No picture or sound, as the
-// official TailRemote doesn't give those out. games/trrec.py collects this PC's side and writes the report.
+// its controls, Steam's steps, and this PC's load, logs and the game's own logs. The official TailRemote gives its
+// picture to nobody, so games/trscreen.py takes the screen and sound again on this PC. games/trrec.py collects this PC's side and writes the report.
 var (
 	//go:embed games/trrec.py
 	recTool []byte
 	//go:embed games/trgamelogs.py
 	recLogs []byte
+	//go:embed games/trscreen.py
+	screenTool []byte
 )
 
 func (l linuxSteam) tools() (dir string) {
 	dir = l.home + "/.local/share/tailremote-deck-helper"
-	for n, b := range map[string][]byte{"trprofile.py": profileTool, "profiles.json": profileGames, "trrec.py": recTool, "trgamelogs.py": recLogs} {
+	for n, b := range map[string][]byte{"trprofile.py": profileTool, "profiles.json": profileGames, "trrec.py": recTool, "trgamelogs.py": recLogs, "trscreen.py": screenTool} {
 		p := filepath.Join(dir, n)
 		if have, _ := os.ReadFile(p); bytes.Equal(have, b) {
 			continue
@@ -50,6 +52,13 @@ type recorder struct {
 	last   time.Time
 	size   int64
 	stream string // of the last "stream-size"
+	screen string // the one that is streamed, "" for the main one
+}
+
+func (r *recorder) show(screen string) {
+	r.mu.Lock()
+	r.screen = screen
+	r.mu.Unlock()
 }
 
 func newRecorder() *recorder {
@@ -137,7 +146,7 @@ func (r *recorder) start(app string, joined bool) {
 	}
 	r.eventLocked("host", map[string]any{"type": "start", "kind": "game"})
 	r.eventLocked("host", map[string]any{"type": "connected"})
-	r.eventLocked("host", map[string]any{"type": "launch", "appid": app, "joined": map[bool]int{true: 1}[joined], "ok": 1})
+	r.eventLocked("host", map[string]any{"type": "launch", "appid": app, "joined": map[bool]int{true: 1}[joined], "ok": 1, "screen": r.screen})
 	if err := detach([]string{"python3", tools + "/trrec.py", "live", dir}, nil); err != nil {
 		log.Printf("recording: %v", err)
 	}

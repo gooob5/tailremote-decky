@@ -353,6 +353,16 @@ def _deck_hidraw():
             return "/dev/" + os.path.basename(d)
     return None
 
+def _for_pc(r, menu, guide):
+    """One report of the Deck's controls, as the PC may see it. The Steam and ... buttons are the Deck's:
+    while one is held, or a menu of the Deck's is open, the PC gets a controller nobody touches."""
+    if menu or r[9] & 0x20 or r[14] & 0x04:
+        r = r[:8] + bytes(len(r) - 8)
+    if guide:  # "HCPC Steam menu" in the plugin
+        r = r[:9] + bytes([r[9] | 0x20]) + r[10:]
+    return r
+
+
 class _DeckPad:
     def __init__(self):
         self.stop = None
@@ -415,6 +425,7 @@ class _DeckPad:
         LOG.info("deckpad: stopped")
 
     guide_until = 0.0
+    deck_menu = False  # a menu of the Deck's own is open
 
     @classmethod
     def _run_link(cls, dev, ws_url, stop, link, whole):
@@ -445,9 +456,7 @@ class _DeckPad:
                 r = os.read(fd, 64)
                 if len(r) != 64 or r[:3] != b"\x01\x00\t":
                     continue
-                if now < cls.guide_until:
-                    r = r[:9] + bytes([r[9] | 0x20]) + r[10:]
-                link.send(b"D", r)
+                link.send(b"D", _for_pc(r, cls.deck_menu, now < cls.guide_until))
                 if r[9] & 0x50 == 0x50:
                     held = held or now
                     if now - held > 1.2:
@@ -2753,6 +2762,9 @@ class Plugin:
                     LOG.info("art: icon %s: %s", h.split("/")[0], e)
             return ""
         return await asyncio.to_thread(get)
+
+    async def deck_menu(self, open):
+        _DeckPad.deck_menu = bool(open)
 
     async def command(self, cmd):
         if cmd not in ("exit", "guide", "closeGame", "closeHost", "leave"):

@@ -109,7 +109,9 @@ python3 ~/.local/share/tailremote-deck-helper/trprofile.py list   # the games, o
 
 Your own go in `~/.config/tailremote/profiles.json`, in the form of the `profiles.json` beside that tool.
 
-**Recordings** (Linux PCs with Python's numpy and Pillow). **Stream recording** in the plugin's menu keeps the numbers of each game stream on the PC: frame rate, network, controls, load and logs, without picture or sound. Afterwards, `python3 ~/.local/share/tailremote-deck-helper/trrec.py show` says what went wrong and when.
+During a stream the **Steam** and **...** buttons open the Deck's own menus, and the PC gets no controls while one is open.
+
+**Recordings** (Linux PCs with Python's numpy and Pillow). **Stream recording** in the plugin's menu keeps each game stream on the PC: frame rate, network, controls, load and logs. It also records the PC's screen and sound (GNOME with GStreamer and ffmpeg), and saves a screenshot of each moment you press **Mark a problem**. That picture is what the PC showed, not what reached the Deck. Afterwards, `python3 ~/.local/share/tailremote-deck-helper/trrec.py show` says what went wrong and when.
 
 **The Deck's microphone** (Linux PCs with PipeWire). Turn on **This Deck's microphone** in the plugin's menu, and the PC has a microphone named Steam Deck Microphone while you stream. It's the default one for that time, so games and voice chat use it; your own comes back afterwards. Use headphones, or others hear the game from the Deck's speakers.
 

@@ -401,6 +401,9 @@ func (s *steam) setScreen(name string) {
 	s.mu.Lock()
 	s.screen = name
 	s.mu.Unlock()
+	if s.rec != nil {
+		s.rec.show(name)
+	}
 }
 
 // Big Picture takes a few seconds to open.

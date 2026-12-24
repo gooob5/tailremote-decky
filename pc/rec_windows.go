@@ -9,6 +9,7 @@ func newRecorder() *recorder                   { return &recorder{} }
 func (*recorder) state() any                   { return nil }
 func (*recorder) set(bool)                     {}
 func (*recorder) start(string, bool)           {}
+func (*recorder) show(string)                  {}
 func (*recorder) stop(string)                  {}
 func (*recorder) leftover()                    {}
 func (*recorder) folder() string               { return "" }

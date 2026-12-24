@@ -11,7 +11,7 @@
   trrec.py redo   REC               write the report again
 Times are m:ss or seconds from the start of the recording. The host runs: trrec.py live DIR
 
-Files of a recording: report.md, report.json, seconds.csv, overview.jpg, problem-*.jpg, play.mkv (picture and
+Files of a recording: report.md, report.json, seconds.csv, overview.jpg, problem-*.jpg, mark-*.png, play.mkv (picture and
 sound, its clock is the recording's), input.bin.gz, events.jsonl, viewer.jsonl (the Deck's own numbers),
 host.csv, host.log, system.log, *.csv from MangoHud (every frame the game drew), gamelogs/ (see trgamelogs.py).
 The Deck's system warnings and network messages come with its plugin's log lines, as deck-sys."""
@@ -87,6 +87,10 @@ def live(d):
         procs.append(subprocess.Popen(cmd, stdout=f, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL))
 
     since = "@%d" % (start - 5)
+    cap = os.path.join(os.path.dirname(os.path.realpath(__file__)), "trscreen.py")
+    if os.path.exists(cap):
+        screen = next((e.get("screen") for e in map(json.loads, rd(d + "/events.jsonl").splitlines()) if e.get("type") == "launch"), "")
+        bg(["python3", cap, d, screen or ""], "screen.log")
     bg(["journalctl", "--user", "-f", "-q", "-o", "short-unix", "--since", since, "-u", "tailremote-host", "-u", "tailremote-deck-helper"], "host.log")
     bg(["journalctl", "-f", "-q", "-o", "short-unix", "--since", since, "-p", "warning"], "system.log")
     bg(["nvidia-smi", "--query-gpu=utilization.gpu,utilization.encoder,memory.used,memory.total,clocks.gr,power.draw,"
@@ -143,6 +147,11 @@ def live(d):
         time.sleep(max(0.05, 1 - (time.time() - now)))
     for p in procs:
         p.terminate()
+    for p in procs:
+        try:
+            p.wait(15)
+        except subprocess.TimeoutExpired:
+            p.kill()
     try:
         trgamelogs.collect(d, roots | trgamelogs.native_places(), sizes, start)
     except Exception as e:
@@ -633,6 +642,12 @@ def run(cmd, **kw):
 def make_video(R):
     """Timestamps stay the recording's clock, so any second can be looked up; the raw file is then dropped."""
     d = R.d
+    if not os.path.exists(d + "/play.mkv") and os.path.exists(d + "/screen.mkv") and not len(R.vid):
+        # This PC's own capture (trscreen.py), moved onto the recording's clock.
+        at = float(rd(d + "/screen.start", "0")) - R.t0
+        if run(["nice", "ffmpeg", "-y", "-v", "error", "-i", d + "/screen.mkv", "-c", "copy", "-output_ts_offset", "%.3f" % max(0.0, at), d + "/play.tmp.mkv"]).returncode == 0:
+            os.replace(d + "/play.tmp.mkv", d + "/play.mkv")
+            os.unlink(d + "/screen.mkv")
     if os.path.exists(d + "/play.mkv") or not os.path.exists(d + "/video.ts") or not len(R.vid):
         return os.path.exists(d + "/play.mkv")
     w, h = WANT
@@ -754,8 +769,11 @@ def finish(d, wait=True):
             a, b = max(0, p[0] - 1), max(p[1], p[0] + 2)
             sheet(R, [a + (b - a) * i / 7 for i in range(8)], d + "/problem-%d.jpg" % k, title="%s: %s" % (p[3], p[4]))
             p.append(k)
-        last = min(R.off_t + 2, R.vid[-1, 0] - 0.1)
+        last = min(R.off_t + 2, R.vid[-1, 0] - 0.1) if len(R.vid) else max(0.0, R.off_t - 1)
         sheet(R, [last * (i + 0.5) / 20 for i in range(20)], d + "/overview.jpg", cols=5, width=384)
+        # A full screenshot of each moment marked on the Deck.
+        for n, at in enumerate((o["s"] for _, o in R.viewer if o.get("k") == "mark"), 1):
+            run(["ffmpeg", "-y", "-v", "error", "-ss", "%.3f" % max(0.0, at - 0.5), "-i", d + "/play.mkv", "-frames:v", "1", d + "/mark-%d.png" % n])
     report(R, T, S, P, "play.mkv" if ok else "could not be made, see video-error.txt" if os.path.exists(d + "/video-error.txt") else "none")
     index()
     prune()
@@ -788,11 +806,11 @@ def index():
 
 
 def prune():
-    big = [(x, sum(os.path.getsize(f) for f in glob.glob(x + "/play.mkv") + glob.glob(x + "/video.ts"))) for x in recs()]
+    big = [(x, sum(os.path.getsize(f) for f in glob.glob(x + "/play.mkv") + glob.glob(x + "/video.ts") + glob.glob(x + "/screen.mkv"))) for x in recs()]
     total = sum(b for _, b in big)
     for x, b in big[:-1]:  # the newest always stays
         if b and (total > KEEP_GB << 30 or shutil.disk_usage(ROOT).free < KEEP_FREE_GB << 30):
-            for f in glob.glob(x + "/play.mkv") + glob.glob(x + "/video.ts"):
+            for f in glob.glob(x + "/play.mkv") + glob.glob(x + "/video.ts") + glob.glob(x + "/screen.mkv"):
                 os.unlink(f)
             total -= b
 

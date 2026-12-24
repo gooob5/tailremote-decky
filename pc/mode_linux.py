@@ -5,8 +5,13 @@ import sys
 
 
 def pick(modes, w, h):
-    """The mode for a picture of w x h: that size, else the next larger one; near 60 Hz, as is streamed."""
+    """The mode for a picture of w x h: that size, else the next larger one. At 60 Hz GNOME's capture drops
+    frames (about 38 of 60 reach the Deck), so a screen that can go faster never goes down to 60: the smallest
+    size with 100 Hz or more, at its fastest. Only a screen with no such mode gets one near 60."""
     ok = [m for m in modes if m["w"] >= w and m["h"] >= min(h, w * 9 // 16) and m["hz"] > 49]
+    fast = [m for m in ok if m["hz"] > 99]
+    if fast:
+        return min(fast, key=lambda m: (m["w"] * m["h"], -m["hz"]))
     return min(ok, key=lambda m: (m["w"] * m["h"], abs(m["hz"] - 60)), default=None)
 
 

@@ -28,6 +28,7 @@ type Art = { hero: string; logo: string; capsule: string; header: string; name: 
 type Stats = { res?: string; fps?: number; mbps?: number; loss?: number; rtt?: number; decode?: number; buffer?: number; codec?: string; dropped?: number } | null;
 const getStatus = callable<[], Status>("status");
 const pick = callable<[boolean], boolean>("pick");
+const deckMenu = callable<[boolean], void>("deck_menu");
 const command = callable<[string], boolean>("command");
 const playApp = callable<[string, Art], { ok: boolean; why: string; running?: string }>("play");
 const getStats = callable<[], Stats>("stats");
@@ -1360,6 +1361,12 @@ export default definePlugin(() => {
   void syncHost();
   const rp = guard("remote play", () => installRemotePlay((appid) => void play(appid), log), { refresh() {}, dispose() {}, diag: () => null });
   const unHooks = guard("hooks", installHooks, () => {});
+  // While a menu of the Deck's own is open, its controls aren't the PC's.
+  let menuOpen = false;
+  const menuWatch = setInterval(() => {
+    const now = !!(window as any).SteamUIStore?.WindowStore?.GamepadUIMainWindowInstance?.MenuStore?.m_eOpenSideMenu;
+    if (now !== menuOpen) void deckMenu((menuOpen = now));
+  }, 100);
   // Test hooks: drive and read Big Picture over Steam's DevTools port (tools/trtest.py), so
   // updates can be checked without anyone pressing buttons.
   const hist = () => (window as any).SteamUIStore?.WindowStore?.GamepadUIMainWindowInstance?.m_history;
@@ -1471,6 +1478,7 @@ export default definePlugin(() => {
     onDismount() {
       clearInterval(watching);
       clearInterval(padTimer);
+      clearInterval(menuWatch);
       rp.dispose();
       unHooks();
       promptUndo?.();

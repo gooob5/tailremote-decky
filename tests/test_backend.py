@@ -345,5 +345,22 @@ class Parts(unittest.TestCase):
         self.assertEqual((len(b), b[0], struct.unpack("<I4hBB", b[1:])), (15, 3, (1 << 16 | 1, -32768, 32767, 0, 5, 255, 7)))
 
 
+class DeckButtons(unittest.TestCase):
+    def report(self, at=None, bit=0):
+        r = bytearray(64)
+        r[:3], r[8], r[48] = b"\x01\x00\t", 0x80, 7  # A held, the stick moved
+        if at:
+            r[at] |= bit
+        return bytes(r)
+
+    def test_the_deck_keeps_its_buttons_and_menus(self):
+        plain = self.report()
+        self.assertEqual(M._for_pc(plain, False, False), plain)
+        for r, menu in ((self.report(9, 0x20), False), (self.report(14, 0x04), False), (plain, True)):
+            out = M._for_pc(r, menu, False)
+            self.assertEqual((len(out), out[:8], out[8:]), (64, r[:8], bytes(56)))
+        self.assertEqual(M._for_pc(plain, False, True)[9], 0x20)  # the plugin's own "PC's Steam menu"
+
+
 if __name__ == "__main__":
     unittest.main()
