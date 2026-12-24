@@ -33,6 +33,7 @@ jobs:
           python3 -m py_compile main.py py_modules/*.py client/*.py
           python3 tests/test_backend.py
           python3 tests/test_mode.py
+          python3 tests/test_permit.py
           python3 tests/test_profiles.py
           pip install --quiet --break-system-packages numpy pillow
           python3 tests/test_trrec.py

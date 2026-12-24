@@ -105,7 +105,7 @@ func main() {
 func (s *server) status() map[string]any {
 	return map[string]any{"helper": Version, "name": s.name, "platform": runtime.GOOS, "steam": s.steam.found(),
 		"controllers": padSupport(), "game": s.steam.state(), "recording": s.steam.rec.state(),
-		"microphone": s.mic.can(), "screenSize": s.mode.can()}
+		"microphone": s.mic.can(), "screenSize": s.mode.can(), "screenShare": shareState()}
 }
 
 func reply(w http.ResponseWriter, code int, v any) {
