@@ -358,7 +358,7 @@ def _for_pc(r, menu, guide):
     while one is held, or a menu of the Deck's is open, the PC gets a controller nobody touches."""
     if menu or r[9] & 0x20 or r[14] & 0x04:
         r = r[:8] + bytes(len(r) - 8)
-    if guide:  # "HCPC Steam menu" in the plugin
+    if guide:  # "Steam menu on the PC" in the plugin
         r = r[:9] + bytes([r[9] | 0x20]) + r[10:]
     return r
 
