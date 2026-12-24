@@ -76,6 +76,12 @@ class Find(Base):
         self.assertTrue(self.search()[1])
         self.assertEqual(M._host_cfg()["name"], "two")
 
+    def test_stream_without_a_pc_says_what_to_do(self):
+        play = lambda: asyncio.run(M.Plugin().play("400"))
+        self.assertIn("No PC with TailRemote", play()["why"])
+        self.peers, self.says = [peer("one"), peer("two")], {"one": {"steam": True}, "two": {"steam": True}}
+        self.assertIn("Choose your PC", play()["why"])
+
     def test_never_a_shared_machine(self):
         self.peers = [peer("friend", user=2), peer("other", net="tail9.ts.net")]
         self.says = {"friend": {"steam": True}, "other": {"steam": True}}

@@ -1,6 +1,6 @@
 {
   "name": "tailremote-decky",
-  "version": "1.22.0",
+  "version": "1.23.0",
   "description": "Steam Remote Play's Stream button on the Steam Deck, powered by TailRemote",
   "type": "module",
   "license": "AGPL-3.0-only",
