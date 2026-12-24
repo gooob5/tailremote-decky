@@ -1,4 +1,4 @@
-# GNOME: gives one screen another size for as long as this runs, and then its own back.
+# GNOME: gives one screen another size and rests the others for as long as this runs, and then puts all back.
 # screen, width, height. Says one line: "ok 1280x720", or what is wrong. Ends when its input does.
 # The change is a temporary one to GNOME: it's never saved, so a new login has the owner's own screens.
 import sys
@@ -15,22 +15,12 @@ def pick(modes, w, h):
     return min(ok, key=lambda m: (m["w"] * m["h"], abs(m["hz"] - 60)), default=None)
 
 
-def arrange(screens, name, size):
-    """The screens after one of them changed to size: those right of it and below it close up."""
+def alone(screens, name, size):
+    """Only the streamed screen, with its new size. A second one that's on makes GNOME hand TailRemote uneven
+    pictures: it notes the pointer for each screen's update, and then takes the next real picture for too early and
+    draws it again, later (87 pictures a second for a game's 60, the new ones up to 7 ms late)."""
     t = next(s for s in screens if name in s["names"])
-    dx, dy = t["w"] - size[0], t["h"] - size[1]
-    out = []
-    for s in screens:
-        s = dict(s)
-        if s["names"] == t["names"]:
-            s.update(w=size[0], h=size[1])
-        else:
-            if s["x"] >= t["x"] + t["w"]:
-                s["x"] -= dx
-            elif s["y"] >= t["y"] + t["h"]:
-                s["y"] -= dy
-        out.append(s)
-    return out
+    return [{**t, "x": 0, "y": 0, "w": size[0], "h": size[1], "first": True}]
 
 
 def main(name, w, h):
@@ -74,24 +64,22 @@ def main(name, w, h):
     if t["turn"] % 2 or len(t["names"]) > 1:
         return "a turned or mirrored screen stays as it is"
     was = {n: mons[n]["now"]["id"] for s in before for n in s["names"]}
-    m = pick(mons[name]["modes"], w, h)
-    if not m:
-        return "the screen has no smaller size"
-    now = mons[name]["now"]
-    changed = m["w"] * m["h"] < now["w"] * now["h"]
+    now = m = mons[name]["now"]
+    small = pick(mons[name]["modes"], w, h)
+    if small and small["w"] * small["h"] < now["w"] * now["h"]:
+        m = small
+    changed = m is not now or len(before) > 1
     if changed:
-        after = arrange(before, name, (m["w"], m["h"]))
-        for s in after:
-            if name in s["names"]:
-                s["scale"] = 1.0
-        apply(after, {**was, name: m["id"]}, mons, serial, props)
-        now = m
-    print("ok %dx%d" % (now["w"], now["h"]), flush=True)
+        after = alone(before, name, (m["w"], m["h"]) if m is not now else (t["w"], t["h"]))
+        if m is not now:
+            after[0]["scale"] = 1.0
+        apply(after, {name: m["id"]}, mons, serial, props)
+    print("ok %dx%d" % (m["w"], m["h"]), flush=True)
     sys.stdin.read()
     if changed:
         serial, mons, scr, props = state()
         # Somebody who changed the screens in between wants them that way.
-        if name in mons and mons[name]["now"] and mons[name]["now"]["id"] == m["id"] and {n for s in scr for n in s["names"]} == set(was):
+        if name in mons and mons[name]["now"] and mons[name]["now"]["id"] == m["id"] and {n for s in scr for n in s["names"]} == {name}:
             apply(before, was, mons, serial, props)
 
 

@@ -70,7 +70,7 @@ That's all. **Your PC** in the same menu shows the PC it found. With several, ch
 
 Open a game your PC has and press **Stream**. For a game that's also installed on the Deck, choose the PC with the arrow beside Play.
 
-The TailRemote menu also opens the PC's desktop or Big Picture, limits the stream's quality, sets the volume and shows the stream's numbers. It can give the Deck an extra screen of its own size on the PC (for desktop work: games open on the main one) or change the PC's screen to the Deck's size while you stream (on Linux with GNOME). A game in a window fills the Deck by itself, without the desktop around it.
+The TailRemote menu also opens the PC's desktop or Big Picture, limits the stream's quality, sets the volume and shows the stream's numbers. It can give the Deck an extra screen of its own size on the PC (for desktop work: games open on the main one) or change the PC's screen to the Deck's size while you stream (on Linux with GNOME, where the PC's other screens are off for that time). A game in a window fills the Deck by itself, without the desktop around it.
 
 Hold **View + Menu** to end a stream.
 
@@ -82,13 +82,14 @@ To update, run the same line again or install from the same address.
 | --- | --- |
 | No PC found | TailRemote must be running on the PC. Both must be signed in to the same Tailscale account, or be on the same network with Direct Network on. |
 | No PC found, and the PC runs Ubuntu | TailRemote can't use the snap version of Tailscale (`snap list` shows it). Install Tailscale from [its own page](https://tailscale.com/download/linux) instead. |
-| The game or Big Picture isn't in the picture | The PC has several screens, and it opened on another. On Linux PCs the helper brings it to the streamed screen by itself. Otherwise choose its screen in the plugin's menu under **Stream** while streaming. |
+| The game or Big Picture isn't in the picture | The PC has several screens, and it opened on another. On Linux PCs the helper brings it to the streamed screen by itself. Otherwise choose its screen in the plugin's menu while streaming. |
 | A "Remote Desktop" question from GNOME lies over the game (Linux PCs) | It can come from Steam on the PC: Steam Input asks to control the mouse and keyboard when a controller connects. Whether to allow it is your choice, on the PC. |
 | "Desktop only" beside the PC | The helper isn't installed or can't be reached: run its line again. |
 | No controls in games | Run the helper's line again and say yes to controllers. |
 | No Stream button | Steam must run on the PC with the same Steam account, with Remote Play turned on in its settings. |
 | The 30 FPS limit does nothing (Linux PCs) | There the game itself is limited, by MangoHud: see **Frame rate limit** below. The stream's own number can still say 60, as TailRemote sends each picture twice. |
-| The picture beside the game is missing | **Only the game's window** in the plugin's menu shows the window alone; turn it off to see the whole screen. |
+| The stream isn't smooth though the PC is (GNOME PCs with several screens) | A second screen that's on makes GNOME deliver the pictures unevenly. Choose **Match this Deck** under **The PC's screen**: the others are off while you stream. Or switch them off in the PC's settings. |
+| The picture beside the game is missing | **Only the game's window**, under **Advanced** in the plugin's menu, shows the window alone; turn it off to see the whole screen. |
 
 The plugin's log is in `~/homebrew/logs/TailRemote`. The helper's: `journalctl --user -u tailremote-deck-helper` on Linux, `%LOCALAPPDATA%\Programs\TailRemote Deck Helper\helper.log` on Windows.
 
@@ -111,9 +112,9 @@ Your own go in `~/.config/tailremote/profiles.json`, in the form of the `profile
 
 During a stream the **Steam** and **...** buttons open the Deck's own menus, and the PC gets no controls while one is open.
 
-**Recordings** (Linux PCs with Python's numpy and Pillow). **Stream recording** in the plugin's menu keeps each game stream on the PC: frame rate, network, controls, load and logs. It also records the PC's screen and sound (GNOME with GStreamer and ffmpeg), and saves a screenshot of each moment you press **Mark a problem**. That picture is what the PC showed, not what reached the Deck. Afterwards, `python3 ~/.local/share/tailremote-deck-helper/trrec.py show` says what went wrong and when.
+**Recordings** (Linux PCs with Python's numpy and Pillow). **Record streams**, under **Advanced** in the plugin's menu, keeps each game stream on the PC: frame rate, network, controls, load and logs. It also records the PC's screen and sound (GNOME with GStreamer and ffmpeg), and saves a screenshot of each moment you press **Mark a problem**. That picture is what the PC showed, not what reached the Deck. Afterwards, `python3 ~/.local/share/tailremote-deck-helper/trrec.py show` says what went wrong and when.
 
-**The Deck's microphone** (Linux PCs with PipeWire). Turn on **This Deck's microphone** in the plugin's menu, and the PC has a microphone named Steam Deck Microphone while you stream. It's the default one for that time, so games and voice chat use it; your own comes back afterwards. Use headphones, or others hear the game from the Deck's speakers.
+**The Deck's microphone** (Linux PCs with PipeWire). Turn on **This Deck's microphone**, under **Advanced** in the plugin's menu, and the PC has a microphone named Steam Deck Microphone while you stream. It's the default one for that time, so games and voice chat use it; your own comes back afterwards. Use headphones, or others hear the game from the Deck's speakers.
 
 **Frame rate limit** (Linux PCs with MangoHud). TailRemote sends what the PC draws, so the limit slows the game down. Put these two lines into `~/.config/environment.d/90-tailremote-mangohud.conf` on the PC (with your own home folder), create the empty file `~/.config/tailremote/mangohud.conf`, and sign in again. OpenGL games also need `mangohud %command%` as their launch option in Steam.
 

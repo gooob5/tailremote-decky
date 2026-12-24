@@ -854,20 +854,21 @@ const PROBLEM = {
   stopped: "Tailscale is off on this Deck. Turn it on to reach your PC.",
 };
 
+const useCode = async (code: string, ip: string, port: number) => {
+  const r = await useDirect(code, ip, port).catch(() => null);
+  say(r?.ok ? "Connected to it. Its code is remembered" : r?.why || "Couldn't save");
+  return !!r?.ok;
+};
+
 function HostSettings({ onHost }: { onHost: () => void }) {
-  const [h, setH] = useState<{ name: string; mac: string } | null>(null);
   const [found, setFound] = useState<Search | null>(null);
   const [looking, setLooking] = useState(false);
-  const [byHand, setByHand] = useState(false);
   const [direct, setDirect] = useState<{ name: string; ip: string; port: number } | null>(null);
   const [code, setCode] = useState("");
-  const [ip, setIp] = useState("");
-  const [screen, setScreen] = useState("same");
   const load = () =>
     hostSettings(readLib().name || "", findShortcut())
       .then((x) => {
         setHostSettings(x);
-        setH({ name: x.name, mac: x.mac });
         onHost();
       })
       .catch(() => {});
@@ -879,22 +880,12 @@ function HostSettings({ onHost }: { onHost: () => void }) {
   };
   useEffect(() => {
     void load().then(look);
-    void screenMode(null).then(setScreen).catch(() => {});
   }, []);
-  if (!h) return null;
   const withCode = async () => {
-    const r = await useDirect(code, direct?.ip || ip, direct?.port || 0).catch(() => null);
-    say(r?.ok ? "Connected to it. Its code is remembered" : r?.why || "Couldn't save");
-    if (r?.ok) {
-      setDirect(null);
-      setCode("");
-      await look();
-    }
-  };
-  const save = async () => {
-    const r = await setHost(h.name, h.mac).catch(() => null);
-    say(r?.ok ? "Saved" : r?.why || "Couldn't save");
-    if (r?.ok) await look();
+    if (!direct || !(await useCode(code, direct.ip, direct.port))) return;
+    setDirect(null);
+    setCode("");
+    await look();
   };
   const hosts = found?.hosts || [];
   const now = hosts.find((x) => x.dns === found?.dns);
@@ -920,7 +911,7 @@ function HostSettings({ onHost }: { onHost: () => void }) {
           ? `${found.label || found.name} isn't answering: it's off, asleep or TailRemote isn't running there`
           : hosts.length
             ? "Choose your PC"
-            : "No PC with TailRemote found. Install TailRemote on it, and sign in to the same Tailscale account there";
+            : "No PC with TailRemote found. Install TailRemote on it, and sign in to the same Tailscale account there. You can also enter it by hand, under Advanced";
   return (
     <PanelSection title="Your PC">
       {hosts.length > 0 && (
@@ -956,48 +947,47 @@ function HostSettings({ onHost }: { onHost: () => void }) {
       <PanelSectionRow>
         <Field focusable description={text} />
       </PanelSectionRow>
-      {now?.official && (
-        <PanelSectionRow>
-          <DropdownItem
-            label="The PC's screen"
-            description={screen === "match" ? "Changed while you stream, if the PC can; put back afterwards" : screen === "virtual" ? "For desktop work: games usually open on the PC's main screen" : undefined}
-            rgOptions={SCREENS}
-            selectedOption={screen}
-            onChange={async (o: any) => setScreen(await screenMode(o.data).catch(() => screen))}
-          />
-        </PanelSectionRow>
-      )}
       <PanelSectionRow>
         <ButtonItem layout="below" disabled={looking} onClick={look}>Look again</ButtonItem>
       </PanelSectionRow>
-      <PanelSectionRow>
-        <ToggleField label="Enter it by hand" checked={byHand} onChange={setByHand} />
-      </PanelSectionRow>
-      {byHand && (
-        <>
-          <PanelSectionRow>
-            <TextField label="Tailscale name" value={h.name} onChange={(e: any) => setH({ ...h, name: e.target.value })} />
-          </PanelSectionRow>
-          <PanelSectionRow>
-            <TextField label="Wake-on-LAN address (blank: learned)" value={h.mac} onChange={(e: any) => setH({ ...h, mac: e.target.value })} />
-          </PanelSectionRow>
-          <PanelSectionRow>
-            <ButtonItem layout="below" onClick={save}>Save</ButtonItem>
-          </PanelSectionRow>
-          <PanelSectionRow>
-            <TextField label="Without Tailscale: the PC's address" description="Or the whole link TailRemote shows under Direct Network, as the code" value={ip} onChange={(e: any) => setIp(e.target.value)} />
-          </PanelSectionRow>
-          {!direct && (
-            <PanelSectionRow>
-              <TextField label="Its code" value={code} onChange={(e: any) => setCode(e.target.value)} />
-            </PanelSectionRow>
-          )}
-          <PanelSectionRow>
-            <ButtonItem layout="below" disabled={!code} onClick={withCode}>Connect without Tailscale</ButtonItem>
-          </PanelSectionRow>
-        </>
-      )}
     </PanelSection>
+  );
+}
+
+function ByHand({ onSaved }: { onSaved: () => void }) {
+  const [h, setH] = useState<{ name: string; mac: string } | null>(null);
+  const [ip, setIp] = useState("");
+  const [code, setCode] = useState("");
+  useEffect(() => {
+    hostSettings(readLib().name || "", findShortcut()).then((x) => setH({ name: x.name, mac: x.mac })).catch(() => {});
+  }, []);
+  if (!h) return null;
+  const save = async () => {
+    const r = await setHost(h.name, h.mac).catch(() => null);
+    say(r?.ok ? "Saved" : r?.why || "Couldn't save");
+    if (r?.ok) onSaved();
+  };
+  return (
+    <>
+      <PanelSectionRow>
+        <TextField label="Tailscale name" value={h.name} onChange={(e: any) => setH({ ...h, name: e.target.value })} />
+      </PanelSectionRow>
+      <PanelSectionRow>
+        <TextField label="Wake-on-LAN address (blank: learned)" value={h.mac} onChange={(e: any) => setH({ ...h, mac: e.target.value })} />
+      </PanelSectionRow>
+      <PanelSectionRow>
+        <ButtonItem layout="below" onClick={save}>Save</ButtonItem>
+      </PanelSectionRow>
+      <PanelSectionRow>
+        <TextField label="Without Tailscale: the PC's address" description="Or the whole link TailRemote shows under Direct Network, as the code" value={ip} onChange={(e: any) => setIp(e.target.value)} />
+      </PanelSectionRow>
+      <PanelSectionRow>
+        <TextField label="Its code" value={code} onChange={(e: any) => setCode(e.target.value)} />
+      </PanelSectionRow>
+      <PanelSectionRow>
+        <ButtonItem layout="below" disabled={!code} onClick={async () => (await useCode(code, ip, 0)) && onSaved()}>Connect without Tailscale</ButtonItem>
+      </PanelSectionRow>
+    </>
   );
 }
 
@@ -1006,10 +996,13 @@ const FPS = auto(" FPS", 60, 30);
 const BANDWIDTH = auto(" Mb/s", 50, 30, 20, 15, 10, 5, 3);
 const RESOLUTION = [{ data: 0, label: "Automatic" }, ...[["2560x1440", 1440], ["1920x1080", 1080], ["1280x800", 800], ["1280x720", 720], ["960x540", 540], ["640x360", 360]].map(([label, data]) => ({ data: data as number, label: label as string }))];
 
-function StreamLimits() {
+function Picture({ streaming }: { streaming: boolean }) {
   const [v, setV] = useState<Limits | null>(null);
+  const [screen, setScreen] = useState("same");
+  const [perf, setPerf] = useState(perfOn());
   useEffect(() => {
     streamLimits(null).then(setV).catch(() => {});
+    screenMode(null).then(setScreen).catch(() => {});
   }, []);
   if (!v) return null;
   const row = (key: keyof Limits, label: string, options: { data: number; label: string }[], description?: string) => (
@@ -1026,26 +1019,87 @@ function StreamLimits() {
       />
     </PanelSectionRow>
   );
+  return (
+    <PanelSection title="Picture">
+      {v.official && !streaming && (
+        <PanelSectionRow>
+          <DropdownItem
+            label="The PC's screen"
+            description={screen === "match" ? "While you stream, if the PC can. On Linux its other screens are off meanwhile, for an even picture; all is put back afterwards" : screen === "virtual" ? "For desktop work: games usually open on the PC's main screen" : undefined}
+            rgOptions={SCREENS}
+            selectedOption={screen}
+            onChange={async (o: any) => setScreen(await screenMode(o.data).catch(() => screen))}
+          />
+        </PanelSectionRow>
+      )}
+      {row("fps", "Frame rate limit", FPS, v.official ? "Limits the game itself on Linux PCs with MangoHud" : undefined)}
+      {row("mbps", "Bandwidth limit", BANDWIDTH)}
+      {row("height", "Resolution limit", RESOLUTION, v.official ? undefined : "Frame rate and resolution change with the next stream")}
+      <PanelSectionRow>
+        <ToggleField
+          label="Show the stream's numbers"
+          description="In the corner while you play"
+          checked={perf}
+          onChange={(on: boolean) => {
+            setPerf(on);
+            localStorage.setItem(PERF, on ? "1" : "0");
+            perfOverlay(on).catch(() => {});
+          }}
+        />
+      </PanelSectionRow>
+    </PanelSection>
+  );
+}
+
+// What most people never need.
+function Advanced({ streaming, onRecord, onHost }: { streaming: boolean; onRecord: (on: boolean) => void; onHost: () => void }) {
+  const [open, setOpen] = useState(false);
+  const [byHand, setByHand] = useState(false);
+  const [v, setV] = useState<Limits | null>(null);
+  const [rec, setRec] = useState(false);
+  useEffect(() => {
+    streamLimits(null).then(setV).catch(() => {});
+    recording(null).then((on) => (setRec(on), onRecord(on))).catch(() => {});
+  }, []);
   const toggle = (key: "window" | "mic", label: string, description: string) => (
     <PanelSectionRow>
       <ToggleField
         label={label}
         description={description}
-        checked={!!v[key]}
+        checked={!!v?.[key]}
         onChange={(on: boolean) => {
-          setV({ ...v, [key]: on });
+          v && setV({ ...v, [key]: on });
           streamSwitch(key, on).then(setV).catch(() => say("Couldn't save the stream setting"));
         }}
       />
     </PanelSectionRow>
   );
   return (
-    <PanelSection title="Stream quality">
-      {row("fps", "Frame rate limit", FPS, v.official ? "Limits the game itself on Linux PCs with MangoHud" : undefined)}
-      {row("mbps", "Bandwidth limit", BANDWIDTH)}
-      {row("height", "Resolution limit", RESOLUTION, v.official ? undefined : "Frame rate and resolution change with the next stream")}
-      {v.official && toggle("window", "Only the game's window", "For games that don't fill the PC's screen")}
-      {v.official && toggle("mic", "This Deck's microphone", `Linux PCs: ${host()} uses it while you stream. Headphones keep the game's sound out of it`)}
+    <PanelSection title="Advanced">
+      <PanelSectionRow>
+        <ToggleField label="Show advanced settings" checked={open} onChange={setOpen} />
+      </PanelSectionRow>
+      {open && v?.official && toggle("window", "Only the game's window", "For games that don't fill the PC's screen")}
+      {open && v?.official && toggle("mic", "This Deck's microphone", `Linux PCs: ${host()} uses it while you stream. Headphones keep the game's sound out of it`)}
+      {open && (
+        <PanelSectionRow>
+          <ToggleField
+            label="Record streams"
+            description={`Games only. Kept on ${host()} to find problems afterwards`}
+            checked={rec}
+            onChange={(on: boolean) => {
+              setRec(on);
+              recording(on).then((x) => (setRec(x), onRecord(x))).catch(() => say("Couldn't save the recording setting"));
+            }}
+          />
+        </PanelSectionRow>
+      )}
+      {open && !streaming && (
+        <PanelSectionRow>
+          <ToggleField label="Enter the PC by hand" checked={byHand} onChange={setByHand} />
+        </PanelSectionRow>
+      )}
+      {open && !streaming && byHand && <ByHand onSaved={onHost} />}
     </PanelSection>
   );
 }
@@ -1121,40 +1175,6 @@ function Controllers() {
   );
 }
 
-function Recording({ streaming }: { streaming: boolean }) {
-  const [on, setOn] = useState<boolean | null>(null);
-  useEffect(() => {
-    recording(null).then(setOn).catch(() => {});
-  }, []);
-  if (on === null) return null;
-  return (
-    <PanelSection title="Stream recording">
-      <PanelSectionRow>
-        <ToggleField
-          label="Record streams"
-          description={`Games only. Kept on ${host()} to find problems afterwards`}
-          checked={on}
-          onChange={(v: boolean) => {
-            setOn(v);
-            recording(v).then(setOn).catch(() => say("Couldn't save the recording setting"));
-          }}
-        />
-      </PanelSectionRow>
-      {streaming && on && (
-        <PanelSectionRow>
-          <ButtonItem
-            layout="below"
-            description="Marks this moment in the recording"
-            onClick={() => markProblem("").then((ok) => say(ok ? "Marked. Keep playing." : "TailRemote isn't streaming")).catch(() => say("Couldn't mark it"))}
-          >
-            Mark a problem
-          </ButtonItem>
-        </PanelSectionRow>
-      )}
-    </PanelSection>
-  );
-}
-
 // The official TailRemote streams one of the PC's screens, and a game or Big Picture can open on another.
 type Screen = { id: string; name: string; w: number; h: number; extra: boolean; main: boolean; on: boolean };
 const getScreens = callable<[string], Screen[]>("screens");
@@ -1207,7 +1227,8 @@ function Content() {
   };
   const [g, setG] = useState(gain());
   const [stats, setStats] = useState<Stats>(null);
-  const [perf, setPerf] = useState(perfOn());
+  const [rec, setRec] = useState(false);
+  const [pcs, lookAgain] = useState(0);
   useEffect(() => {
     if (st.page !== "viewer") return;
     let live = true;
@@ -1221,110 +1242,62 @@ function Content() {
   }, [st.page]);
   const num = (v: any, u: string) => (v === undefined || v === null ? "-" : `${v}${u}`);
   const state = st.page === "viewer" ? (st.steam ? `Streaming ${host()} Big Picture` : `Streaming ${host()}`) : st.page === "picker" ? "Open, not streaming" : "Not running";
+  const streaming = st.page === "viewer";
+  const button = (label: string, onClick: () => unknown, description?: string) => (
+    <PanelSectionRow>
+      <ButtonItem layout="below" description={description} onClick={onClick}>{label}</ButtonItem>
+    </PanelSectionRow>
+  );
+  const pc = <HostSettings key={pcs} onHost={() => redraw((n) => n + 1)} />;
   return (
     <>
       <FirstSetup onReady={setReady} />
-      {!ready && <HostSettings onHost={() => redraw((n) => n + 1)} />}
-      {ready && <PanelSection title={state}>
-        <PanelSectionRow>
-          <ButtonItem layout="below" onClick={() => connect(false)}>Connect to {host()}</ButtonItem>
-        </PanelSectionRow>
-        <PanelSectionRow>
-          <ButtonItem layout="below" onClick={() => connect(true)}>Connect to {host()} Big Picture</ButtonItem>
-        </PanelSectionRow>
-      </PanelSection>}
-      <PanelSection title="Stream volume">
-        <PanelSectionRow>
-          <SliderField
-            label="Volume"
-            value={g}
-            min={0}
-            max={300}
-            step={10}
-            showValue
-            onChange={(v: number) => {
-              setG(v);
-              localStorage.setItem(VOL, String(v));
-              setGain(v).then((r) => log(`volume: ${r}`)).catch(() => {});
-            }}
-          />
-        </PanelSectionRow>
-      </PanelSection>
-      <Recording streaming={st.page === "viewer" && !!(st.app || st.steam || st.gameRunning)} />
-      <Controllers />
-      <StreamLimits />
-      {st.page === "viewer" && (
-        <PanelSection title="Stream">
-          <Screens />
-          {st.steam && (
-            <PanelSectionRow>
-              <ButtonItem layout="below" onClick={run("guide", `Opened ${host()}'s Steam menu`)}>{host()} Steam menu</ButtonItem>
-            </PanelSectionRow>
-          )}
-          {st.steam && (
-            <PanelSectionRow>
-              <ButtonItem layout="below" onClick={run("closeHost", `Asked ${host()} to close the game`)}>Close {host()} game</ButtonItem>
-            </PanelSectionRow>
-          )}
+      {!ready && pc}
+      {ready && (
+        <PanelSection title={state}>
+          {streaming && button("Disconnect", run("exit", `Disconnected from ${host()}`))}
+          {streaming && st.steam && button(`${host()} Steam menu`, run("guide", `Opened ${host()}'s Steam menu`))}
+          {streaming && st.steam && button(`Close ${host()} game`, run("closeHost", `Asked ${host()} to close the game`))}
+          {streaming && rec && (st.app || st.steam || st.gameRunning) &&
+            button("Mark a problem", () => markProblem("").then((ok) => say(ok ? "Marked. Keep playing." : "TailRemote isn't streaming")).catch(() => say("Couldn't mark it")), "Marks this moment in the recording")}
+          {streaming && <Screens />}
+          {!streaming && button(`Connect to ${host()}`, () => connect(false))}
+          {!st.steam && button(`${streaming ? "Change" : "Connect"} to ${host()} Big Picture`, () => connect(true))}
+          {st.page === "none" &&
+            button(`Wake ${host()}`, async () => {
+              const r = await wakeHost().catch(() => null);
+              say(!r?.sent ? "Couldn't send the wake signal" : r.online ? `${host()} is already on` : `Wake signal sent to ${host()}`);
+            })}
           <PanelSectionRow>
-            <ButtonItem layout="below" onClick={run("exit", `Disconnected from ${host()}`)}>Disconnect</ButtonItem>
-          </PanelSectionRow>
-        </PanelSection>
-      )}
-      {st.page === "viewer" && (
-        <PanelSection title="Stream performance">
-          <PanelSectionRow>
-            <Field label="Resolution" focusable>{stats?.res ? `${stats.res} @ ${stats.fps} FPS` : "-"}</Field>
-          </PanelSectionRow>
-          <PanelSectionRow>
-            <Field label="Bitrate" focusable>{num(stats?.mbps, " Mb/s")}</Field>
-          </PanelSectionRow>
-          <PanelSectionRow>
-            <Field label="Latency" focusable>{num(stats?.rtt, " ms")}</Field>
-          </PanelSectionRow>
-          <PanelSectionRow>
-            <Field label="Packet loss" focusable>{num(stats?.loss, "%")}</Field>
-          </PanelSectionRow>
-          <PanelSectionRow>
-            <Field label="Decode / buffer" focusable>{`${num(stats?.decode, " ms")} / ${num(stats?.buffer, " ms")}`}</Field>
-          </PanelSectionRow>
-          <PanelSectionRow>
-            <ToggleField
-              label="Show on screen"
-              description="Stream numbers in the corner while you play"
-              checked={perf}
-              onChange={(on: boolean) => {
-                setPerf(on);
-                localStorage.setItem(PERF, on ? "1" : "0");
-                perfOverlay(on).catch(() => {});
+            <SliderField
+              label="Volume"
+              value={g}
+              min={0}
+              max={300}
+              step={10}
+              showValue
+              onChange={(v: number) => {
+                setG(v);
+                localStorage.setItem(VOL, String(v));
+                setGain(v).then((r) => log(`volume: ${r}`)).catch(() => {});
               }}
             />
           </PanelSectionRow>
+          {streaming && (
+            <PanelSectionRow>
+              <Field
+                focusable
+                description={stats?.res ? `${stats.res}, ${stats.fps} FPS, ${num(stats.mbps, " Mb/s")}, ${num(stats.rtt, " ms")}, ${num(stats.loss, "%")} lost` : "Waiting for the stream's numbers"}
+              />
+            </PanelSectionRow>
+          )}
         </PanelSection>
       )}
-      {st.page === "none" && (
-        <PanelSection title={host()}>
-          <PanelSectionRow>
-            <ButtonItem
-              layout="below"
-              onClick={async () => {
-                const r = await wakeHost().catch(() => null);
-                say(!r?.sent ? "Couldn't send the wake signal" : r.online ? `${host()} is already on` : `Wake signal sent to ${host()}`);
-              }}
-            >
-              Wake {host()}
-            </ButtonItem>
-          </PanelSectionRow>
-        </PanelSection>
-      )}
-      {ready && st.page === "none" && <HostSettings onHost={() => redraw((n) => n + 1)} />}
-      {st.page !== "none" && (
-        <PanelSection>
-          <PanelSectionRow>
-            <ButtonItem layout="below" onClick={() => quitShortcut()}>Quit TailRemote</ButtonItem>
-          </PanelSectionRow>
-        </PanelSection>
-      )}
+      <Controllers />
+      <Picture streaming={streaming} />
+      {ready && st.page === "none" && pc}
+      <Advanced streaming={streaming} onRecord={setRec} onHost={() => lookAgain((n) => n + 1)} />
+      {st.page !== "none" && <PanelSection>{button("Quit TailRemote", () => quitShortcut())}</PanelSection>}
     </>
   );
 }
