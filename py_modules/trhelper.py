@@ -197,9 +197,10 @@ class Helper:
         return self.call("POST", "/v1/frames", {"fps": int(fps)})[0] == 200
 
     def screen(self, name="", w=0, h=0):
-        """That screen of the PC in another size while the Deck streams, no name: its own again. (size, why not)"""
+        """That screen of the PC in another size while the Deck streams, no name: its own again.
+        (size, why not, whether it was in that size already)"""
         code, j = self.call("POST", "/v1/screen", {"screen": name, "w": int(w), "h": int(h)}, 30)
-        return (str(j.get("size") or ""), "") if code == 200 else ("", str(j.get("error") or code))
+        return (str(j.get("size") or ""), "", j.get("same") is True) if code == 200 else ("", str(j.get("error") or code), False)
 
     def connect(self, path="/v1/input"):
         s = socket.create_connection((self.host, self.port), timeout=5)
@@ -268,7 +269,7 @@ class Link:
         self.helper, self.on_haptic, self.on_rumble = helper, on_haptic, on_rumble
         self.stop, self.sock, self.lock = threading.Event(), None, threading.Lock()
         self.ids = self.mode = None
-        self.up = threading.Event()
+        self.up, self.ups = threading.Event(), 0  # connected now, and how many times
         threading.Thread(target=self._run, daemon=True).start()
 
     def send(self, kind, data=b""):
@@ -315,6 +316,7 @@ class Link:
                 for kind, data in ((b"M", self.mode), (b"I", self.ids)):
                     if data is not None:
                         self._put(kind, data)
+                self.ups += 1
                 self.up.set()
             LOG.info("helper: controllers connected")
             threading.Thread(target=self._alive, args=(s,), daemon=True).start()

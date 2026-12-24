@@ -236,14 +236,18 @@ func (s *server) handler() http.Handler {
 			reply(w, 409, map[string]any{"error": "the Deck's controls aren't connected"})
 			return
 		}
-		size, err := s.mode.set(q.Screen, strconv.Itoa(q.W), strconv.Itoa(q.H))
+		width, height := strconv.Itoa(q.W), strconv.Itoa(q.H)
+		same := s.mode.has(q.Screen, width, height) // the Deck asks again after each break in its connection
+		size, err := s.mode.set(q.Screen, width, height)
 		if err != nil {
 			log.Printf("screen size: %v", err)
 			reply(w, 409, map[string]any{"error": err.Error()})
 			return
 		}
-		log.Printf("screen size: %s", size)
-		reply(w, 200, map[string]any{"ok": true, "size": size})
+		if !same {
+			log.Printf("screen size: %s", size)
+		}
+		reply(w, 200, map[string]any{"ok": true, "size": size, "same": same})
 	})
 	mux.HandleFunc("GET /v1/mic", s.mic.serve)
 	mux.HandleFunc("GET /v1/input", s.input.serve)

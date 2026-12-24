@@ -23,6 +23,13 @@ type screenMode struct {
 
 func (m *screenMode) can() bool { return m.args != nil }
 
+// Whether the screen has that size from us already.
+func (m *screenMode) has(name, w, h string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.in != nil && m.key == name+" "+w+"x"+h
+}
+
 func (m *screenMode) set(name, w, h string) (string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

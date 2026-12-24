@@ -262,10 +262,10 @@ class Direct(Base):
 
     def test_extras(self):
         self.use("ABC123")
-        M._eval = lambda ws, js: "DP-1" if "location" in js else 1
         M.HOST.settle()
-        h, asked, mics = M.HOST.helper, [], []
-        h.screen = lambda name="", w=0, h=0: asked.append(name) or ("1280x720", "")
+        h, asked, mics, same, says = M.HOST.helper, [], [], [False], []
+        M._eval = lambda ws, js: "DP-1" if "location" in js else says.append(js) or 1
+        h.screen = lambda name="", w=0, h=0: asked.append(name) or ("1280x720", "", same[0])
         M.trhelper.Mic, was = lambda *a: mics.append(1) or types.SimpleNamespace(close=lambda: mics.append(0)), M.trhelper.Mic
         try:
             h.info.update(microphone=True, screenSize=True)
@@ -274,15 +274,23 @@ class Direct(Base):
             self.assertEqual((asked, mics), ([], []))  # not before the controls are connected: their end puts it back
             up = threading.Event()
             up.set()
-            M.HOST.link = types.SimpleNamespace(up=up, close=lambda: None)
+            M.HOST.link = types.SimpleNamespace(up=up, ups=1, close=lambda: None)
             M.HOST.extras("ws")
             M.HOST.extras("ws")
-            self.assertEqual((asked, mics), (["DP-1"], [1]))
+            self.assertEqual((asked, mics, len(says)), (["DP-1"], [1], 1))
+            M.HOST.link.ups, same[0] = 2, True  # a short break: the PC still has the size
+            M.HOST.extras("ws")
+            M.HOST.extras("ws")
+            self.assertEqual((asked, len(says)), (["DP-1"] * 2, 1))
+            M.HOST.link.ups, same[0] = 3, False  # after sleep the PC had put its screens back
+            M.HOST.extras("ws")
+            M.HOST.extras("ws")
+            self.assertEqual((asked, len(says)), (["DP-1"] * 3, 2))
             M._save_host_cfg(mic=False)
             M.HOST.extras("ws")
             self.assertEqual(mics, [1, 0])
             M.HOST.close_link()
-            self.wait(lambda: asked == ["DP-1", ""])
+            self.wait(lambda: asked == ["DP-1"] * 3 + [""])
             M._save_host_cfg(screen="same")
         finally:
             M.trhelper.Mic = was
