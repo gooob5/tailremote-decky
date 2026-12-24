@@ -4,6 +4,8 @@ name: With the official TailRemote
 # code, shows its picture to a browser, and its viewer page is still the one the plugin adds itself to.
 on:
   workflow_dispatch:
+  schedule:
+    - cron: '17 5 * * 1' # Mondays: a new TailRemote can change the page the plugin adds itself to
   push:
     branches: [main]
     paths: [main.py, 'py_modules/**', 'pc/**', tests/official.py, .github/workflows/official.yml]
