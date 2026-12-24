@@ -89,6 +89,7 @@ To update, run the same line again or install from the same address.
 | No Stream button | Steam must run on the PC with the same Steam account, with Remote Play turned on in its settings. |
 | The 30 FPS limit does nothing (Linux PCs) | There the game itself is limited, by MangoHud: see **Frame rate limit** below. The stream's own number can still say 60, as TailRemote sends each picture twice. |
 | The stream isn't smooth though the PC is (GNOME PCs with several screens) | A second screen that's on makes GNOME deliver the pictures unevenly. Choose **Match this Deck** under **The PC's screen**: the others are off while you stream. Or switch them off in the PC's settings. |
+| A stutter of about 3 seconds every 5 minutes | The Deck looks for other Wi-Fi networks then, when yours has more than one access point (a mesh, or 2.4 and 5 GHz). To stop it, tie the network to one access point: in Desktop Mode, the network's settings, Wi-Fi, BSSID. The Deck then no longer changes to a nearer one by itself. |
 | The picture beside the game is missing | **Only the game's window**, under **Advanced** in the plugin's menu, shows the window alone; turn it off to see the whole screen. |
 
 The plugin's log is in `~/homebrew/logs/TailRemote`. The helper's: `journalctl --user -u tailremote-deck-helper` on Linux, `%LOCALAPPDATA%\Programs\TailRemote Deck Helper\helper.log` on Windows.
@@ -114,7 +115,7 @@ During a stream the **Steam** and **...** buttons open the Deck's own menus, and
 
 **Recordings** (Linux PCs with Python's numpy and Pillow). **Record streams**, under **Advanced** in the plugin's menu, keeps each game stream on the PC: frame rate, network, controls, load and logs. It also records the PC's screen and sound (GNOME with GStreamer and ffmpeg), and saves a screenshot of each moment you press **Mark a problem**. That picture is what the PC showed, not what reached the Deck. Afterwards, `python3 ~/.local/share/tailremote-deck-helper/trrec.py show` says what went wrong and when.
 
-**The Deck's microphone** (Linux PCs with PipeWire). Turn on **This Deck's microphone**, under **Advanced** in the plugin's menu, and the PC has a microphone named Steam Deck Microphone while you stream. It's the default one for that time, so games and voice chat use it; your own comes back afterwards. Use headphones, or others hear the game from the Deck's speakers.
+**The Deck's microphone** (Linux PCs with PipeWire). Turn on **This Deck's microphone**, under **Advanced** in the plugin's menu, and the PC has a microphone named Steam Deck Microphone while you stream. It's the default one for that time, so games and voice chat use it; your own comes back afterwards. If your sound mixer (such as OpenXLR) has this microphone in its mix and the mixer's own output is the default, that stays the default. Use headphones, or others hear the game from the Deck's speakers.
 
 **Frame rate limit** (Linux PCs with MangoHud). TailRemote sends what the PC draws, so the limit slows the game down. Put these two lines into `~/.config/environment.d/90-tailremote-mangohud.conf` on the PC (with your own home folder), create the empty file `~/.config/tailremote/mangohud.conf`, and sign in again. OpenGL games also need `mangohud %command%` as their launch option in Steam.
 
@@ -122,6 +123,8 @@ During a stream the **Steam** and **...** buttons open the Deck's own menus, and
 MANGOHUD=1
 MANGOHUD_CONFIGFILE=/home/you/.config/tailremote/mangohud.conf
 ```
+
+**Full speed** (Linux PCs with power modes). While the Deck streams, the PC is in its performance mode, and then in yours again. A laptop on its battery keeps its own.
 
 **A quiet screen** (GNOME). While the Deck streams, the PC's screen doesn't go dark or lock by itself, and notification banners stay off the picture. They're still in the notification list, and banners come back when you leave.
 
