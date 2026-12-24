@@ -61,7 +61,7 @@ def raw(timeout=20):
 print("      its status:", raw(), "; again:", raw())
 h = until(lambda: M._probe_direct({"ip": ip, "port": port, "code": code}))
 h = h if isinstance(h, dict) else {}
-check("it answers, and is the official one", h.get("official") is True and h.get("platform") == platform, {k: h.get(k) for k in ("platform", "official", "helper", "steam", "controller")})
+check("it answers", h.get("platform") == platform, {k: h.get(k) for k in ("platform", "helper", "steam", "controller")})
 near = until(lambda: [x for x in T.discover(2) if x["port"] == port], 8) or []
 print("      found on the network by itself:", [(x["os"], x["port"]) for x in near])
 

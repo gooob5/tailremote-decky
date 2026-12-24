@@ -205,7 +205,7 @@ class Direct(Base):
     def test_code(self):
         self.assertTrue(self.use("abc-l23".replace("l", "1"))["ok"])
         c = M._host_cfg()
-        self.assertEqual((c["dns"], c["label"], c["steam"], c["official"], c["mac"]), ("direct:GAMER", "GAMER", True, True, "aa:bb:22:33:44:55"))
+        self.assertEqual((c["dns"], c["label"], c["steam"], c["mac"]), ("direct:GAMER", "GAMER", True, "aa:bb:22:33:44:55"))
         self.assertEqual(stat.S_IMODE(os.stat(M.DIRECT_FILE).st_mode), 0o600)
         self.assertEqual(stat.S_IMODE(os.stat(M.HOST_CFG).st_mode), 0o600)
         self.assertEqual(M._host_dns(), "direct:GAMER")
@@ -238,18 +238,18 @@ class Direct(Base):
         self.assertEqual((M._host_cfg()["direct"]["ip"], ok, [h["code"] for h in r["hosts"]]), ("127.0.0.1", True, [False]))
 
     def test_official_over_tailscale(self):
-        self.peers, self.says = [peer("gamer")], {"gamer": {"steam": True, "official": True, "mac": "00:11:22:33:44:55"}}
+        self.peers, self.says = [peer("gamer")], {"gamer": {"steam": True, "mac": "00:11:22:33:44:55"}}
         self.near = [{"name": "GAMER", "os": "Windows", "ip": "127.0.0.1", "port": self.port}]
         r, ok = self.search()
         c = M._host_cfg()
-        self.assertEqual((len(r["hosts"]), ok, c["official"], c["direct"], c["mac"]), (1, True, True, None, "00:11:22:33:44:55"))
+        self.assertEqual((len(r["hosts"]), ok, c["direct"], c["mac"]), (1, True, None, "00:11:22:33:44:55"))
 
     def test_launch(self):
         self.use("ABC123")
         said = []
         M._eval = lambda ws, js: said.append(js) or 1
         M.HOST.settle()
-        self.assertTrue(M.HOST.official and M.HOST.helper)
+        self.assertTrue(M.HOST.helper)
         self.assertEqual(M.HOST.launch("ws", "10", True), (True, ""))
         self.assertEqual(self.pc["posts"], [("/v1/launch", {"app": "10", "force": True, "fps": 0, "screen": "1"})])
         self.pc["reply"] = (409, {"error": "busy", "game": {"running": "20"}})

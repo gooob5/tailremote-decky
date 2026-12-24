@@ -300,7 +300,7 @@ if(type==='mousedown')held.add(e.button)};
 for(const t of ['pointerrawupdate','pointermove','pointerdown','pointerup','mousemove','mousedown','mouseup','click','auxclick','wheel','contextmenu'])window.addEventListener(t,f,{capture:true,passive:false});
 let up=false,shown='';window.__trPadUp=()=>{up=false;shown=''};
 const tick=()=>{if(!window.__trPadOn)return;const c=!!(trPanel.status?trPanel.status():{connected:true}).connected;
-if(c&&!up)trPanel.send({type:'steamdeck-hello',attrs:window.__trAttrs||'',serial:window.__trSerial||''});up=c;
+up=c;
 const gb=document.getElementById('gameButton');if(gb&&gb.getAttribute('aria-pressed')==='true')gb.click();
 if(!c)return;const m=performance.getEntriesByType('resource').map(r=>(r.name.match(/\/api\/sessions\/([^\/?]+)/)||[])[1]).filter(Boolean).pop();
 if(m&&m!==shown){shown=m;fetch('/api/sessions/'+m+'/stream',{method:'POST',headers:{'Content-Type':'application/json'},body:'{"showCursor":true}'}).catch(()=>{shown=''})}};
@@ -375,43 +375,32 @@ class _DeckPad:
         if self.running():
             return
         h = HOST.helper
-        if HOST.official and not (h and h.info.get("controllers")):
+        if not (h and h.info.get("controllers")):
             return  # nothing on the PC to take it; the pointer and the touchscreen work as they are
         dev = _deck_hidraw()
         if not dev or not os.access(dev, os.R_OK):
             LOG.info("deckpad: no readable Steam Deck controller (%s)", dev)
             return
-        ids = ""
+        ids = []
         try:
             fd = os.open(dev, os.O_RDWR | os.O_NONBLOCK)
             try:
-                ids = "window.__trAttrs=%s,window.__trSerial=%s;" % (json.dumps(_query(fd, [0x83])), json.dumps(_query(fd, [0xae, 0x15, 0x01])))
+                ids = [_query(fd, [0x83]), _query(fd, [0xae, 0x15, 0x01])]
             finally:
                 os.close(fd)
         except OSError as e:
             LOG.info("deckpad: ids %s", e)
-        if h and HOST.official:
-            # With a whole Deck controller on the PC, its Steam moves the pointer from the trackpads;
-            # with an Xbox one the trackpads stay this Deck's mouse.
-            whole = h.info.get("controllers") == "deck"
-            if whole:
-                _eval(ws_url, DECKPAD_JS)
-            m = re.findall(r'"([0-9a-f]*)"', ids)
-            HOST.open_link()
-            if len(m) == 2 and len(m[0]) == len(m[1]) == 128:
-                HOST.link.send(b"I", bytes.fromhex(m[0] + m[1]))
-            self.stop = threading.Event()
-            threading.Thread(target=self._run_link, args=(dev, ws_url, self.stop, HOST.link, whole), daemon=True).start()
-            LOG.info("deckpad: this Deck's controls go to the helper on the PC, as %s", "a Steam Deck" if whole else "an Xbox controller")
-            return
-        if ids:
-            _eval(ws_url, ids + "1")
-        if not _eval(ws_url, DECKPAD_JS):
-            LOG.info("deckpad: stream page can't send the controller")
-            return
+        # With a whole Deck controller on the PC, its Steam moves the pointer from the trackpads;
+        # with an Xbox one the trackpads stay this Deck's mouse.
+        whole = h.info.get("controllers") == "deck"
+        if whole:
+            _eval(ws_url, DECKPAD_JS)
+        HOST.open_link()
+        if len(ids) == 2 and all(re.fullmatch("[0-9a-f]{128}", str(x)) for x in ids):
+            HOST.link.send(b"I", bytes.fromhex(ids[0] + ids[1]))
         self.stop = threading.Event()
-        threading.Thread(target=self._run, args=(dev, ws_url, self.stop), daemon=True).start()
-        LOG.info("deckpad: Steam Deck controller passed through (%s)", dev)
+        threading.Thread(target=self._run_link, args=(dev, ws_url, self.stop, HOST.link, whole), daemon=True).start()
+        LOG.info("deckpad: this Deck's controls go to the helper on the PC, as %s", "a Steam Deck" if whole else "an Xbox controller")
 
     def end(self, ws_url=None):
         if not self.running():
@@ -492,96 +481,6 @@ class _DeckPad:
             if page:
                 page.close()
 
-    @classmethod
-    def _run(cls, dev, ws_url, stop):
-        import select, threading
-        try:
-            fd = os.open(dev, os.O_RDWR | os.O_NONBLOCK)
-        except OSError as e:
-            LOG.info('deckpad: open %s', e)
-            stop.set()
-            return
-        n, lost = (0, None)
-        imu_at = 0.0
-        try:
-            while not stop.is_set():
-                try:
-                    s = cls._connect(ws_url)
-                except Exception as e:
-                    s = None
-                    if lost is None:
-                        LOG.info('deckpad: connect %s', e)
-                if s is None:
-                    lost = lost or time.monotonic()
-                else:
-                    lost = None
-                    gone = threading.Event()
-
-                    def drain(s=s, gone=gone):
-                        try:
-                            tail = b''
-                            while not stop.is_set():
-                                d = s.recv(65536)
-                                if not d:
-                                    break
-                                tail += d
-                                if b'__trPad is not' in d:
-                                    LOG.info('deckpad: the stream page was loaded again')
-                                    break
-                                end = 0
-                                for m in re.finditer(rb'TRH:([0-9a-f]{128});', tail):
-                                    try:
-                                        _feature(fd, bytes.fromhex(m.group(1).decode()))
-                                        _HAPTICS[0] += 1
-                                        if _HAPTICS[0] == 1 or _HAPTICS[0] % 500 == 0:
-                                            LOG.info('haptics: %d report(s) played (last 0x%s)', _HAPTICS[0], m.group(1)[:2].decode())
-                                    except OSError as e:
-                                        LOG.info('haptics: report refused: %s', e)
-                                    end = m.end()
-                                tail = tail[end:][-200:]
-                        except OSError:
-                            pass
-                        gone.set()
-                    threading.Thread(target=drain, daemon=True).start()
-                    try:
-                        while not stop.is_set() and (not gone.is_set()):
-                            if time.monotonic() - imu_at > 3:
-                                # Steam on this Deck can reset it at any time.
-                                imu_at = time.monotonic()
-                                _imu(fd, True)
-                            if not select.select([fd], [], [], 0.5)[0]:
-                                continue
-                            r = os.read(fd, 64)
-                            if len(r) != 64 or r[:3] != b'\x01\x00\t':
-                                continue
-                            n += 1
-                            msg = json.dumps({'id': n, 'method': 'Runtime.evaluate', 'params': {'expression': f"__trPad('{r.hex()}')"}}).encode()
-                            mask = os.urandom(4)
-                            ln = len(msg)
-                            hdr = bytes([129, 128 | ln]) if ln < 126 else bytes([129, 254]) + struct.pack('>H', ln)
-                            s.sendall(hdr + mask + _mask(msg, mask))
-                    except Exception as e:
-                        LOG.info('deckpad: %s after %d reports; reconnecting', e, n)
-                    finally:
-                        s.close()
-                    if stop.is_set():
-                        break
-                    lost = time.monotonic()
-                if time.monotonic() - lost > 30:
-                    LOG.info('deckpad: stream page gone')
-                    break
-                time.sleep(1)
-                try:
-                    v = _find(_pages(), True)
-                    if v and _eval(v['webSocketDebuggerUrl'], DECKPAD_JS):
-                        ws_url = v['webSocketDebuggerUrl']
-                except Exception as e:
-                    LOG.info('deckpad: find %s', e)
-        finally:
-            stop.set()
-            _imu(fd, False)
-            os.close(fd)
-
     @staticmethod
     def _connect(ws_url):
         hostport, path = ws_url.split('://', 1)[1].split('/', 1)
@@ -607,31 +506,6 @@ DECKPAD = _DeckPad()
 # same way, and Steam plays it on the real controller. The browser's own view of the same controller
 # (which only knows some makes) is hidden meanwhile, so nothing is sent twice. Which virtual pad belongs
 # to which controller comes from Steam (pads(), from the frontend): Steam renumbers them as they are used.
-PADS_JS = r"""(()=>{if(!window.trPanel||!trPanel.send)return 0;if(window.__trPadsSet)return 1;
-const raw=navigator.getGamepads.bind(navigator),pads=new Map();let hide=[],q=[],mode='auto',sent='';
-const hid=p=>{const m=/vendor: ([0-9a-f]{4}) product: ([0-9a-f]{4})/i.exec(p.id)||/^([0-9a-f]{4})-([0-9a-f]{4})-/i.exec(p.id);return !!m&&hide.includes((m[1]+m[2]).toLowerCase())};
-const tell=(t,p)=>{const e=new Event(t);e.gamepad=p;window.dispatchEvent(e)};
-// The browser's own pads: only what Steam doesn't have, so a new one waits a moment for Steam's list.
-const first=new Map(),shown=new Map(),ok=p=>{const now=performance.now();if(!first.has(p.index))first.set(p.index,now);return !hid(p)&&now-first.get(p.index)>2000};
-const mine=()=>[...raw()].map(p=>p&&p.connected&&ok(p)?p:null);
-navigator.getGamepads=()=>[...mine(),...pads.values()];
-window.addEventListener('gamepaddisconnected',e=>{if(e.isTrusted){first.delete(e.gamepad.index);shown.delete(e.gamepad.index)}});
-const look=()=>{const now=new Map(mine().filter(Boolean).map(p=>[p.index,p]));for(const [i,p] of [...shown])if(!now.has(i)){shown.delete(i);tell('gamepaddisconnected',p)}
-for(const [i,p] of now)if(!shown.has(i)){shown.set(i,p);tell('gamepadconnected',p)}};
-const make=i=>{const rum=(a,b,ms)=>{q.push('TRR:'+[i,a,b,ms].map(Math.round).join(',')+';');if(q.length>16)q.shift();return Promise.resolve('complete')};
-return{id:'TailRemote pad '+(i+1),index:100+i,mapping:'standard',connected:true,timestamp:0,axes:[0,0,0,0],buttons:Array.from({length:17},()=>({pressed:false,touched:false,value:0})),
-vibrationActuator:{type:'dual-rumble',playEffect:(t,o)=>rum(o.strongMagnitude*65535,o.weakMagnitude*65535,o.duration),reset:()=>rum(0,0,0)}}};
-window.__trPadsSet=(list,ids,m)=>{mode=m;hide=ids;look();
-for(const [i,p] of [...pads])if(!list.includes(i)){pads.delete(i);tell('gamepaddisconnected',p)}
-for(const i of list)if(!pads.has(i)){const p=make(i);pads.set(i,p);tell('gamepadconnected',p)}
-tick();return 1};
-window.__trPadsIn=(i,b,x,y,rx,ry,lt,rt)=>{const p=pads.get(i);if(p){let ch=0;for(let k=0;k<17;k++){const on=!!(b>>k&1),s=p.buttons[k];if(s.pressed!==on)ch=1;s.pressed=s.touched=on;s.value=on?1:0}
-p.buttons[6].value=lt/255;p.buttons[7].value=rt/255;p.axes=[x,y,rx,ry].map(v=>Math.max(-1,v/32767));p.timestamp=performance.now();if(ch)window.dispatchEvent(new Event('tailremote-pad-changed'))}
-return q.length?q.splice(0).join(''):''};
-const tick=()=>{look();const c=!!(trPanel.status?trPanel.status():{connected:true}).connected;if(!c)sent='';else if(sent!==mode){trPanel.send({type:'pad-players',mode});sent=mode}};
-for(const p of raw())if(p&&p.connected){first.set(p.index,performance.now());tell('gamepaddisconnected',p)}
-setInterval(tick,1000);return 1})()"""
-
 _PAD_KEYS = {0x130: 0, 0x131: 1, 0x133: 2, 0x134: 3, 0x136: 4, 0x137: 5, 0x13a: 8, 0x13b: 9, 0x13d: 10, 0x13e: 11,
              0x220: 12, 0x221: 13, 0x222: 14, 0x223: 15, 0x13c: 16}  # evdev -> the browser's standard layout
 _PAD_AXES = {0: 0, 1: 1, 3: 2, 4: 3, 2: 4, 5: 5}  # x y rx ry lt rt
@@ -813,14 +687,11 @@ class _Pads:
         import threading
         if self.running():
             return
-        link = None
-        if HOST.official:
-            if not (HOST.helper and HOST.helper.info.get("controllers")):
-                return
-            link = HOST.open_link()
+        if not (HOST.helper and HOST.helper.info.get("controllers")):
+            return
         self.used = set()
         self.stop = threading.Event()
-        threading.Thread(target=self._run_link if link else self._run, args=(link or ws_url, self.stop), daemon=True).start()
+        threading.Thread(target=self._run_link, args=(HOST.open_link(), self.stop), daemon=True).start()
 
     def _run_link(self, link, stop):
         """The controllers to the helper on the PC, for as long as its connection is wanted."""
@@ -828,7 +699,7 @@ class _Pads:
             if not link.up.wait(0.5):
                 continue
             try:
-                self._stream(None, stop, link)
+                self._stream(stop, link)
             except Exception as e:
                 LOG.info("pads: %s; again", e)
             stop.wait(0.3)
@@ -838,111 +709,30 @@ class _Pads:
         if self.running():
             self.stop.set()
 
-    def _run(self, ws_url, stop):
-        lost = None
-        try:
-            while not stop.is_set():
-                s = None
-                try:
-                    if _eval(ws_url, PADS_JS):
-                        s = _DeckPad._connect(ws_url)
-                except Exception as e:
-                    if lost is None:
-                        LOG.info("pads: connect %s", e)
-                if s:
-                    lost = None
-                    try:
-                        self._stream(s, stop)
-                    except Exception as e:
-                        LOG.info("pads: %s; reconnecting", e)
-                    finally:
-                        s.close()
-                if stop.is_set():
-                    break
-                lost = lost or time.monotonic()
-                if time.monotonic() - lost > 30:
-                    LOG.info("pads: stream page gone")
-                    break
-                stop.wait(1)
-                v = _find(_pages(), True)
-                if v:
-                    ws_url = v["webSocketDebuggerUrl"]
-        finally:
-            stop.set()
-
-    def _stream(self, s, stop, link=None):
-        """Until the connection ends: Steam's virtual pads to the page (or the helper), rumble back."""
-        import select, threading
+    def _stream(self, stop, link):
+        """Until the connection ends: Steam's virtual pads to the helper."""
+        import select
         self.open = {}
-        pads, told, look, gone, n = self.open, None, 0.0, threading.Event(), 0
+        pads, told, look = self.open, None, 0.0
         sent = {}
         waiting = {}  # controller: [since, its states]: a first press, until it's certain whose it is
         sure = set()  # controllers Steam has just renumbered: no need to wait again
         later = {}    # controller: when such a press ends
 
-        def send(js):
-            nonlocal n
-            n += 1
-            msg = json.dumps({"id": n, "method": "Runtime.evaluate", "params": {"expression": js}}).encode()
-            mask, ln = os.urandom(4), len(msg)
-            s.sendall((bytes([129, 128 | ln]) if ln < 126 else bytes([129, 254]) + struct.pack(">H", ln)) + mask + _mask(msg, mask))
-
         there = set()
 
         def put(i, st):
-            if link:
-                there.add(i)
-                link.send(b"P", trhelper.pad_message(i, st))
-            else:
-                send("__trPadsIn(%d,%s)" % (i, ",".join(map(str, st))))
+            there.add(i)
+            link.send(b"P", trhelper.pad_message(i, st))
 
-        def tell_list(have, ids, mode):
-            if link:
-                for i in there - set(have):
-                    link.send(b"X", bytes([i]))
-                there.intersection_update(have)
-                link.send(b"M", bytes([_PAD_MODES.index(mode)]))
-                for i in have:
-                    if i not in there:
-                        put(i, (0, 0, 0, 0, 0, 0, 0))
-            else:
-                send("__trPadsSet(%s,%s,%s)" % tuple(map(json.dumps, (have, ids, mode))))
-
-        def drain():
-            tail = b""
-            try:
-                while not stop.is_set():
-                    d = s.recv(65536)
-                    if not d:
-                        break
-                    tail += d
-                    if b"__trPadsIn is not" in d or b"__trPadsSet is not" in d:
-                        LOG.info("pads: the stream page was loaded again")
-                        break
-                    end = 0
-                    for m in re.finditer(rb"TRR:(\d+),(\d+),(\d+),(\d+);", tail):
-                        end = m.end()
-                        i, strong, weak, ms = map(int, m.groups())
-                        p = pads.get(i)
-                        if not p:
-                            continue
-                        try:
-                            p.rumble(min(strong, 65535), min(weak, 65535), ms)
-                            if not (strong or weak):
-                                continue
-                            self.rumbles += 1
-                            if self.rumbles == 1 or self.rumbles % 500 == 0:
-                                LOG.info("pads: %d rumble(s) played", self.rumbles)
-                        except OSError as e:
-                            LOG.info("pads: rumble refused: %s", e)
-                    tail = tail[end:][-200:]
-            except OSError:
-                pass
-            gone.set()
-        if link:
-            gone = type("Gone", (), {"is_set": staticmethod(lambda: not link.up.is_set())})
-        else:
-            threading.Thread(target=drain, daemon=True).start()
+        def tell_list(have, mode):
+            for i in there - set(have):
+                link.send(b"X", bytes([i]))
+            there.intersection_update(have)
+            link.send(b"M", bytes([_PAD_MODES.index(mode)]))
+            for i in have:
+                if i not in there:
+                    put(i, (0, 0, 0, 0, 0, 0, 0))
 
         def use(want, i):
             self.used.add((i, want[i]["id"]))
@@ -953,13 +743,13 @@ class _Pads:
             nonlocal told
             here = [i for i in want if i in pads or (told and i in told[0])]
             have = [i for i in here if (i, want[i]["id"]) in self.used]
-            tell = (have, sorted({want[i]["id"] for i in here}), _pad_players())
+            tell = (have, _pad_players())
             if tell != told:
                 told = tell
                 tell_list(*tell)
 
         try:
-            while not stop.is_set() and not gone.is_set():
+            while not stop.is_set() and link.up.is_set():
                 now = time.monotonic()
                 want = {w["i"]: w for w in self.wanted()}
                 moved = {}
@@ -1039,9 +829,9 @@ class _Pads:
         finally:
             for p in pads.values():
                 p.close()
-            if not gone.is_set():
+            if link.up.is_set():
                 try:
-                    tell_list([], [], "auto")
+                    tell_list([], "auto")
                 except OSError:
                     pass
 
@@ -1219,10 +1009,8 @@ def _launch_id(appid, art):
 
 
 FRESH = "window.__trTask = null, window.__trBusy = null, window.__trPrompt = null, window.__trSteam = null, window.__trGS = null"
-LAUNCH = "(" + FRESH + ", trPanel.launchApp('%s', %s))"
 # Steam's question on the PC, with its details (EULAs, launch options), from a host with trsteam.py.
 PROMPTHOOK = "window.__trPromptHook?1:(window.__trPromptHook=1,window.addEventListener('tailremote-game-state',e=>{const d=e.detail||{};if(d.state==='prompt')window.__trPrompt=d}),2)"
-ANSWER = "window.trPanel && trPanel.send ? trPanel.send(%s) : false"
 # Questions the Steam Deck answers in its own Remote Play dialogs; others show the PC's screen.
 VERSION = "1.23.0"
 NATIVE = ("ShowEula", "ShowLaunchOption", "SynchronizingCloud")
@@ -1317,9 +1105,9 @@ STEAMUI = "document.getElementById('tr-steamui')?1:(()=>{const s=document.create
 HOST_CFG = os.path.join(decky.DECKY_PLUGIN_SETTINGS_DIR, "host.json")
 # dns: its full Tailscale address; auto: the plugin found it, nobody chose it; steam: it can start games
 # (None: not known). All three are filled in by the search below.
-# official: it runs the official TailRemote (games and controllers go through the helper beside it);
+# Games and controllers go through the helper that runs beside TailRemote on the PC.
 # direct: reached on the home network without Tailscale: {ip, port, code}. dns is then "direct:" and its name.
-HOST_DEFAULT = {"name": "", "label": "", "mac": "", "dns": "", "auto": False, "steam": None, "official": False, "direct": None, "screen": "same", "window": True, "mic": False}
+HOST_DEFAULT = {"name": "", "label": "", "mac": "", "dns": "", "auto": False, "steam": None, "direct": None, "screen": "same", "window": True, "mic": False}
 
 def _host_cfg():
     try:
@@ -1384,13 +1172,10 @@ def _probe(peer):
     return _host_info(j, dns, str(peer.get("HostName") or dns.split(".")[0]), trhelper.Helper(dns))
 
 def _host_info(j, dns, name, helper):
-    """A PC as the panel lists it. TailRemote for Linux from gooob5/tailremote starts games itself and says so;
-    beside the official one there can be the helper."""
-    official = "steam" not in j
-    says = (helper.status() if official else None) or {}
-    return {"dns": dns, "name": str(j.get("name") or name)[:40], "platform": str(j["platform"])[:20], "official": official, "helper": bool(says),
-            "steam": says.get("steam") is True if official else j.get("steam") is True,
-            "controller": bool(says.get("controllers")) if official else j.get("steamDeck") is True,
+    """A PC as the panel lists it: TailRemote's own status, and what the helper beside it can do."""
+    says = helper.status() or {}
+    return {"dns": dns, "name": str(j.get("name") or name)[:40], "platform": str(j["platform"])[:20], "helper": bool(says),
+            "steam": says.get("steam") is True, "controller": bool(says.get("controllers")),
             "mac": _lan_mac(j)}
 
 def _lan_mac(j, ip=""):
@@ -1422,7 +1207,7 @@ def _find_direct():
                 _write_direct()
                 d = moved
         if cfg["dns"] != "direct:" + n["name"]:
-            out.append({"dns": "direct:" + n["name"], "name": n["name"], "platform": n["os"].lower(), "official": True, "helper": False, "steam": False,
+            out.append({"dns": "direct:" + n["name"], "name": n["name"], "platform": n["os"].lower(), "helper": False, "steam": False,
                         "controller": False, "mine": False, "code": True, "ip": n["ip"], "port": n["port"]})
     if d and cfg["dns"].startswith("direct:"):
         h = _probe_direct(d, cfg["label"])
@@ -1485,10 +1270,9 @@ def _use_host(h, auto):
     name = h["name"].lower() if direct else h["dns"].split(".")[0]
     same = cfg["dns"] == h["dns"] or (not cfg["dns"] and cfg["name"] == name)
     _save_host_cfg(name=name, dns=h["dns"], label=h["name"], steam=h["steam"], auto=auto, mac=(cfg["mac"] if same else "") or h.get("mac") or "",
-                   official=h.get("official") is True, direct=direct)
+                   direct=direct)
     _write_direct()
-    LOG.info("host: %s (%s, %s, games: %s)%s", h["name"], h["platform"], "official TailRemote" if h.get("official") else "TailRemote with Steam",
-             h["steam"], ", found by itself" if auto else "")
+    LOG.info("host: %s (%s, games: %s)%s", h["name"], h["platform"], h["steam"], ", found by itself" if auto else "")
 
 def _choose_host(hosts):
     """Settle on a PC without asking, when there's only one it can be. True if it's settled."""
@@ -1498,7 +1282,7 @@ def _choose_host(hosts):
     if now and now.get("code"):
         now = None
     if now:
-        if (cfg["dns"], cfg["steam"], cfg["official"]) != (now["dns"], now["steam"], now.get("official") is True):
+        if (cfg["dns"], cfg["steam"]) != (now["dns"], now["steam"]):
             _use_host(now, bool(cfg["auto"]))
         if now["steam"] or not cfg["auto"]:
             return True
@@ -1681,10 +1465,10 @@ def _apply_volume(ws, pct):
 
 
 class _Host:
-    """The PC of the stream that's running. With the official TailRemote its page gets trhelper.SHIM, and games
-    and controllers go through the helper; with TailRemote that has Steam support nothing here does anything."""
+    """The PC of the stream that's running. TailRemote's page gets trhelper.SHIM, and games
+    and controllers go through the helper."""
     def __init__(self):
-        self.official, self.helper, self.link = False, None, None
+        self.helper, self.link = None, None
         self.mic, self.fitted = None, ""
         self.app, self.ran, self.big, self.leave, self.back = "", False, False, False, ""
         self.known = self.shared = 0.0
@@ -1707,28 +1491,24 @@ class _Host:
             h = None
         self.known = time.monotonic()
         if isinstance(h, dict):
-            if (h["official"], h["steam"]) != (cfg["official"], cfg["steam"]) or not cfg["mac"] and h["mac"]:
-                cfg = _save_host_cfg(official=h["official"], steam=h["steam"], mac=cfg["mac"] or h["mac"])
+            if h["steam"] != cfg["steam"] or not cfg["mac"] and h["mac"]:
+                cfg = _save_host_cfg(steam=h["steam"], mac=cfg["mac"] or h["mac"])
                 _write_direct()
-        self.official, self.helper = cfg["official"], None
-        if self.official:
-            d = cfg["direct"]
-            self.helper = trhelper.Helper(d["ip"], d["code"]) if d else trhelper.Helper(_host_dns())
-            if not self.helper.status():
-                self.helper = None
-            LOG.info("host: @HOST has the official TailRemote%s", f" with the helper {self.helper.info.get('helper')} (controllers: {self.helper.info.get('controllers') or 'none'})"
-                     if self.helper else ", without the helper")
+        d = cfg["direct"]
+        self.helper = trhelper.Helper(d["ip"], d["code"]) if d else trhelper.Helper(_host_dns())
+        if not self.helper.status():
+            self.helper = None
+        LOG.info("host: @HOST has TailRemote%s", f" with the helper {self.helper.info.get('helper')} (controllers: {self.helper.info.get('controllers') or 'none'})"
+                 if self.helper else ", without the helper")
 
     def page(self, ws):
-        """The official page with what the plugin needs in it."""
+        """TailRemote's page with what the plugin needs in it."""
         self.settle()
-        if not self.official:
-            return
         lim = _limits()
         o = {"back": self.back or _picker_url(), "screen": _host_cfg().get("screen") or "same", "w": 1280, "h": 800, "limits": lim, "window": _host_cfg()["window"] is not False, "linux": bool(self.helper) and self.helper.info.get("platform") == "linux"}
         r = _eval(ws, trhelper.SHIM % json.dumps(o))
         if r == 2:
-            LOG.info("page: the official viewer is ready for the plugin")
+            LOG.info("page: TailRemote's viewer is ready for the plugin")
             if self.big:
                 _eval(ws, "trPanel.big(true)")
             if DECKPAD.running() and self.helper and self.helper.info.get("controllers") == "deck":
@@ -1822,7 +1602,7 @@ def _picker_url():
 
 class Plugin:
     _volume, _pad_task = 150, None
-    _prompt, _prompt_state, _prompt_ws, _prompt_at = None, None, None, 0.0
+    _prompt, _prompt_state, _prompt_at = None, None, 0.0
     async def status(self):
         pages = await asyncio.to_thread(_pages)
         v = _find(pages, True)
@@ -1852,7 +1632,7 @@ class Plugin:
             SHORTCUT = int(shortcut)
         cfg = _host_cfg()
         return {"name": _host_name(), "label": host_label(), "mac": cfg["mac"], "native": cfg.get("native") or {}, "dns": cfg["dns"], "chosen": bool(cfg["name"]), "steam": cfg["steam"],
-                "official": cfg["official"], "direct": bool(cfg["direct"]), "screen": cfg.get("screen") or "same"}
+                "direct": bool(cfg["direct"]), "screen": cfg.get("screen") or "same"}
 
     async def find_hosts(self):
         """Look for PCs with TailRemote now, and settle on one if there's only one it can be."""
@@ -1889,16 +1669,16 @@ class Plugin:
         return {"ok": True}
 
     async def screen_mode(self, value=None):
-        """The PC's screen for a stream from the official TailRemote: same, match or virtual."""
+        """The PC's screen for a stream from TailRemote: same, match or virtual."""
         if value in ("same", "match", "virtual"):
             _save_host_cfg(screen=value)
             LOG.info("screen: %s", value)
         return _host_cfg().get("screen") or "same"
 
     async def screens(self, show=""):
-        """The PC's screens, when the official TailRemote is streaming one of them; show: stream this one instead."""
+        """The PC's screens, when TailRemote is streaming one of them; show: stream this one instead."""
         v = _find(await asyncio.to_thread(_pages), True)
-        if not v or not HOST.official:
+        if not v:
             return []
         ws = v["webSocketDebuggerUrl"]
         try:
@@ -1959,7 +1739,7 @@ class Plugin:
             return {"ok": False, "why": "The address looks like 01:23:45:67:89:ab."}
         old = _host_cfg()
         if name != old["name"]:
-            _save_host_cfg(name=name, dns=name if name.count(".") > 1 else "", label="", steam=None, auto=False, official=False, direct=None)
+            _save_host_cfg(name=name, dns=name if name.count(".") > 1 else "", label="", steam=None, auto=False, direct=None)
             _write_direct()
         _save_host_cfg(mac=mac)
         LOG.info("host settings: name %s, wake address %s", name or "(from Steam)", "set" if mac else "learned")
@@ -2003,7 +1783,7 @@ class Plugin:
                 if asks:
                     await asyncio.to_thread(_eval, v["webSocketDebuggerUrl"], "(()=>{const s=document.getElementById('connectionSub');if(s){s.hidden=false;s.textContent=%s}})()" % json.dumps(asks))
                 if v and st.get("connected"):
-                    if HOST.official and big:
+                    if big:
                         ok = bool(HOST.helper and await asyncio.to_thread(HOST.helper.bigpicture, True, await asyncio.to_thread(HOST.streamed, v["webSocketDebuggerUrl"])))
                         HOST.big = ok
                         LOG.info("pick: Big Picture through the helper: %s", ok)
@@ -2040,7 +1820,7 @@ class Plugin:
         if _host_cfg()["steam"] is False:
             await asyncio.to_thread(self._look_again)
             if _host_cfg()["steam"] is False:
-                return {"ok": False, "why": NO_HELPER if _host_cfg()["official"] else "Steam isn't installed on @HOST. Connect to its desktop from the quick menu instead."}
+                return {"ok": False, "why": NO_HELPER}
         cover = json.dumps({k: art.get(k) or "" for k in ("hero", "logo", "name")})
         name = art.get("name") or "The game"
         t0 = time.monotonic()
@@ -2061,7 +1841,7 @@ class Plugin:
         busy_tries, busy_app, retry_at, task_at, last_task = 0, "", 0.0, 0.0, None
         # What the launch screen says, checked against the PC's Steam (never assumed).
         launch_at, step_text, step_since, step_shown, stuck_shown, steam_txt, ws = None, None, 0.0, -1, False, None, None
-        self._prompt, self._prompt_state, self._prompt_ws, native_key = None, None, None, None
+        self._prompt, self._prompt_state, native_key = None, None, None
         woke = await self._wake_if_needed(name)
         if woke is False:
             return {"ok": False, "why": "@HOST is asleep or off, and didn't wake"}
@@ -2114,18 +1894,9 @@ class Plugin:
                     connected_at = connected_at or time.monotonic()
                     if force and not closed_other:
                         closed_other = True
-                        # A current host quits its game, waits for it and then starts ours, all from
-                        # the forced launch below; an older one is asked to close it first.
-                        try:
-                            new = await asyncio.to_thread(_eval, ws, "!!(window.trPanel && trPanel.launchApp.length > 1)")
-                            if not new:
-                                await asyncio.to_thread(_eval, ws, "window.trPanel ? (trPanel.closeGame(true), true) : false")
-                        except Exception as e:
-                            new = False
-                            LOG.info("play: close other %s", e)
+                        # The helper quits its game, waits for it and then starts ours, all from the forced launch below.
                         LOG.info("play: closing the game @HOST was running, for %s", appid)
                         await asyncio.to_thread(_eval, ws, SETTEXT % (json.dumps("Closing the other game..."), -1))
-                        retry_at = time.monotonic() + (0 if new else 3)
                         await asyncio.sleep(0.4)
                         continue
                     # The controller is on the PC before the game starts, as with Remote Play, so a
@@ -2137,16 +1908,13 @@ class Plugin:
                         except Exception as e:
                             LOG.info("deckpad: %s", e)
                     try:
-                        if HOST.official:
-                            launched, no = await asyncio.to_thread(HOST.launch, ws, _launch_id(appid, art), force)
-                            if no:
-                                LOG.info("play: the helper on @HOST says: %s", no)
-                                why, failed = no, True
-                                await asyncio.to_thread(_eval, ws, SETTEXT % (json.dumps(no), -1))
-                                await asyncio.sleep(5)
-                                break
-                        else:
-                            launched = bool(await asyncio.to_thread(_eval, ws, LAUNCH % (_launch_id(appid, art), "true" if force else "false")))
+                        launched, no = await asyncio.to_thread(HOST.launch, ws, _launch_id(appid, art), force)
+                        if no:
+                            LOG.info("play: the helper on @HOST says: %s", no)
+                            why, failed = no, True
+                            await asyncio.to_thread(_eval, ws, SETTEXT % (json.dumps(no), -1))
+                            await asyncio.sleep(5)
+                            break
                         if launched:
                             launch_at = time.monotonic()
                     except Exception as e:
@@ -2217,7 +1985,7 @@ class Plugin:
                         if key != native_key:
                             native_key = key
                             self._prompt = dict(prompt, key="%s:%s:%s" % key, name=name)
-                            self._prompt_state, self._prompt_ws, self._prompt_at = "pending", ws, time.monotonic()
+                            self._prompt_state, self._prompt_at = "pending", time.monotonic()
                             deadline = max(deadline, time.monotonic() + 900)
                             LOG.info("play: Steam on @HOST asks %s (action %s); showing the Deck's own dialog", tname, prompt.get("actionId"))
                         if self._prompt_state == "pending" and time.monotonic() - self._prompt_at > 8:
@@ -2442,13 +2210,13 @@ class Plugin:
         HOST.known = 0.0
 
     async def _helper_loop(self):
-        """While a stream from the official TailRemote runs: its page stays ready, the game's state goes there
+        """While a stream from TailRemote runs: its page stays ready, the game's state goes there
         from the helper, and leaving the game ends the stream."""
         away = 0
         while True:
             await asyncio.sleep(1)
             try:
-                if not HOST.official or not HOST.known:
+                if not HOST.known:
                     continue
                 v = _find(await asyncio.to_thread(_pages), True)
                 if not v:
@@ -2505,14 +2273,9 @@ class Plugin:
         if not p or p.get("key") != key or kind not in ("eula", "option", "cancel", "continue", "cloud") or (kind == "cloud" and value not in ("KeepLocal", "KeepRemote")):
             LOG.info("play: answer %s %s for a question no longer open", kind, value)
             return False
-        msg = {"type": "steam-prompt-answer", "appid": str(p.get("appid") or ""), "action": str(p.get("actionId") or ""),
-               "kind": kind, "value": str(value)}
         ok = False
         try:
-            if HOST.official:
-                ok = bool(HOST.helper) and await asyncio.to_thread(HOST.helper.answer, HOST.app, msg["action"], kind, value)
-            else:
-                ok = bool(await asyncio.to_thread(_eval, self._prompt_ws, ANSWER % json.dumps(msg)))
+            ok = bool(HOST.helper) and await asyncio.to_thread(HOST.helper.answer, HOST.app, str(p.get("actionId") or ""), kind, value)
         except Exception as e:
             LOG.info("play: answer send %s", e)
         LOG.info("play: Deck answered %s: %s %s (sent %s)", p.get("request"), kind, value, ok)
@@ -2648,7 +2411,7 @@ class Plugin:
         Bandwidth changes a running stream at once, the others count from the next one."""
         if isinstance(value, dict):
             _save_host_cfg(stream={**_limits(), **{k: value[k] for k in ("fps", "mbps", "height") if k in value}})
-            if "fps" in value and HOST.official and HOST.app and HOST.helper:
+            if "fps" in value and HOST.app and HOST.helper:
                 await asyncio.to_thread(HOST.helper.frames, _limits()["fps"])
             v = _find(await asyncio.to_thread(_pages), True)
             if v:
@@ -2658,7 +2421,7 @@ class Plugin:
                     LOG.info("stream limits: %s", e)
             LOG.info("stream limits: %s", _limits())
         cfg = _host_cfg()
-        return {**_limits(), "official": cfg["official"], "window": cfg["window"] is not False, "mic": cfg["mic"] is True}
+        return {**_limits(), "window": cfg["window"] is not False, "mic": cfg["mic"] is True}
 
     async def stream_switch(self, name, on):
         """window: only the game's window in the picture; mic: this Deck's microphone on the PC."""
@@ -2800,16 +2563,16 @@ class Plugin:
         v = _find(await asyncio.to_thread(_pages), True)
         if not v:
             return False
-        if HOST.official and HOST.app and HOST.helper and HOST.helper.info.get("recording") and cmd in ("exit", "closeGame", "leave"):
+        if HOST.app and HOST.helper and HOST.helper.info.get("recording") and cmd in ("exit", "closeGame", "leave"):
             g = await asyncio.to_thread(HOST.helper.game) or {}
             try:
                 await self._rec_send(v["webSocketDebuggerUrl"], "disconnect" if cmd == "exit" and g.get("state") == "running" else "exit")
             except Exception as e:
                 LOG.info("recording: %s", e)
-        if HOST.official and cmd == "guide":
+        if cmd == "guide":
             _DeckPad.guide_until = time.monotonic() + 0.15
             return DECKPAD.running()
-        if HOST.official and cmd in ("closeGame", "closeHost"):
+        if cmd in ("closeGame", "closeHost"):
             ok = bool(HOST.helper and HOST.app and await asyncio.to_thread(HOST.helper.close, cmd == "closeHost"))
             LOG.info("command %s: %s", cmd, ok)
             if cmd == "closeHost":
@@ -2837,7 +2600,7 @@ class Plugin:
             HOST.app = ""
             HOST.close_link()
         try:
-            ok = bool(await asyncio.to_thread(_eval, v["webSocketDebuggerUrl"], "window.trPanel ? (trPanel.closeGame(true), true) : false" if cmd == "closeHost" else f"window.trPanel ? (trPanel.{cmd}(), true) : false"))
+            ok = bool(await asyncio.to_thread(_eval, v["webSocketDebuggerUrl"], "window.trPanel ? (trPanel.exit(), true) : false"))
             LOG.info("command %s: %s", cmd, ok)
             return ok
         except Exception as e:
@@ -2846,20 +2609,14 @@ class Plugin:
 
     async def recording(self, value=None):
         """Whether the PC records the streams (it keeps the switch; this Deck remembers what it last set)."""
-        if _host_cfg()["official"]:
-            # The helper on the PC records what it can see; None when there's none, or the PC can't.
-            h = HOST.helper or await asyncio.to_thread(self._helper_now)
-            if not h:
-                return None
-            j = await asyncio.to_thread(h.recording, (), **({} if value is None else {"on": bool(value)}))
-            if value is not None:
-                LOG.info("recording streams: %s", "on" if value else "off")
-            return j.get("recording")
+        # The helper on the PC records what it can see; None when there's none, or the PC can't.
+        h = HOST.helper or await asyncio.to_thread(self._helper_now)
+        if not h:
+            return None
+        j = await asyncio.to_thread(h.recording, (), **({} if value is None else {"on": bool(value)}))
         if value is not None:
-            _save_host_cfg(record=bool(value))
-            await self._rec_eval("window.trRec ? trRec.enable(%s) : false" % ("true" if value else "false"))
             LOG.info("recording streams: %s", "on" if value else "off")
-        return _host_cfg().get("record", False) is True
+        return j.get("recording")
 
     async def mark_problem(self, text=""):
         """The user saw something wrong just now: a mark in the recording."""
@@ -2908,26 +2665,15 @@ class Plugin:
                     continue
                 if not streaming:
                     streaming = True
-                    want = _host_cfg().get("record")  # also when it was switched while nothing streamed
-                    if want is not None:
-                        await self._rec_eval("window.trRec ? trRec.enable(%s) : false" % ("true" if want else "false"))
                     old = (time.time() - 180) * 1000  # the launch, not the session before
                     while REC_LOG.lines and REC_LOG.lines[0][0] < old:
                         REC_LOG.lines.popleft()
-                    if want is not False or HOST.official:
-                        await asyncio.to_thread(DECK_JOURNAL.start)
-                if HOST.official:
-                    v = _find(await asyncio.to_thread(_pages), True) if HOST.helper and HOST.app and HOST.helper.info.get("recording") else None
-                    if v:
-                        await asyncio.to_thread(_eval, v["webSocketDebuggerUrl"], TASKHOOK)
-                        await asyncio.to_thread(_eval, v["webSocketDebuggerUrl"], trhelper.RECORDER)
-                        await self._rec_send(v["webSocketDebuggerUrl"])
-                    continue
-                lines = list(REC_LOG.lines)[:100]
-                deck = await asyncio.to_thread(_sensors)
-                if await self._rec_eval("window.trRec ? trRec.push(%s) : false" % json.dumps({"k": "deck", "deck": deck, "log": lines})):
-                    for _ in lines:
-                        REC_LOG.lines.popleft()
+                    await asyncio.to_thread(DECK_JOURNAL.start)
+                v = _find(await asyncio.to_thread(_pages), True) if HOST.helper and HOST.app and HOST.helper.info.get("recording") else None
+                if v:
+                    await asyncio.to_thread(_eval, v["webSocketDebuggerUrl"], TASKHOOK)
+                    await asyncio.to_thread(_eval, v["webSocketDebuggerUrl"], trhelper.RECORDER)
+                    await self._rec_send(v["webSocketDebuggerUrl"])
             except asyncio.CancelledError:
                 raise
             except Exception as e:

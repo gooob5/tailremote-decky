@@ -47,7 +47,7 @@ const artDone = callable<[], void>("art_done");
 const saveIcon = callable<[string, string], string>("save_icon");
 const logRemote = callable<[string], void>("log");
 const setGain = callable<[number], string>("set_gain");
-type Limits = { fps: number; mbps: number; height: number; official?: boolean; window?: boolean; mic?: boolean };
+type Limits = { fps: number; mbps: number; height: number; window?: boolean; mic?: boolean };
 const streamLimits = callable<[Partial<Limits> | null], Limits>("stream_limits");
 const streamSwitch = callable<["window" | "mic", boolean], Limits>("stream_switch");
 const recording = callable<[boolean | null], boolean | null>("recording");
@@ -837,7 +837,7 @@ function FirstSetup({ onReady }: { onReady: (ready: boolean) => void }) {
 }
 
 // ---------- the PC ----------
-type Found = { dns: string; name: string; platform: string; steam: boolean; controller: boolean; mine: boolean; official?: boolean; helper?: boolean; code?: boolean; ip?: string; port?: number };
+type Found = { dns: string; name: string; platform: string; steam: boolean; controller: boolean; mine: boolean; helper?: boolean; code?: boolean; ip?: string; port?: number };
 type Search = { problem: "" | "missing" | "login" | "stopped"; hosts: Found[]; dns: string; name: string; label: string };
 const findHosts = callable<[], Search>("find_hosts");
 const chooseHost = callable<[string], { ok: boolean; why?: string; code?: boolean; ip?: string; port?: number }>("use_host");
@@ -897,12 +897,10 @@ function HostSettings({ onHost }: { onHost: () => void }) {
         ? now.steam
           ? now.controller
             ? "Ready to stream games"
-            : now.official
-              ? now.platform === "windows"
-                ? "Ready to stream games. For controllers, install the ViGEmBus driver on the PC: run the helper's installer again"
-                : "Ready to stream games. For controllers, run the helper's installer again on the PC"
-              : "Ready to stream games. For trackpads and gyro, run once on the PC: tailremote steam-setup"
-          : now.official && !now.helper
+            : now.platform === "windows"
+              ? "Ready to stream games. For controllers, install the ViGEmBus driver on the PC: run the helper's installer again"
+              : "Ready to stream games. For controllers, run the helper's installer again on the PC"
+          : !now.helper
             ? now.platform === "macos"
               ? "Streams its desktop"
               : "Streams its desktop. For games and controllers, install the TailRemote Deck Helper on the PC: one line, on the plugin's page"
@@ -1021,7 +1019,7 @@ function Picture({ streaming }: { streaming: boolean }) {
   );
   return (
     <PanelSection title="Picture">
-      {v.official && !streaming && (
+      {!streaming && (
         <PanelSectionRow>
           <DropdownItem
             label="The PC's screen"
@@ -1032,9 +1030,9 @@ function Picture({ streaming }: { streaming: boolean }) {
           />
         </PanelSectionRow>
       )}
-      {row("fps", "Frame rate limit", FPS, v.official ? "Limits the game itself on Linux PCs with MangoHud" : undefined)}
+      {row("fps", "Frame rate limit", FPS, "Limits the game itself on Linux PCs with MangoHud")}
       {row("mbps", "Bandwidth limit", BANDWIDTH)}
-      {row("height", "Resolution limit", RESOLUTION, v.official ? undefined : "Frame rate and resolution change with the next stream")}
+      {row("height", "Resolution limit", RESOLUTION)}
       <PanelSectionRow>
         <ToggleField
           label="Show the stream's numbers"
@@ -1079,8 +1077,8 @@ function Advanced({ streaming, onRecord, onHost }: { streaming: boolean; onRecor
       <PanelSectionRow>
         <ToggleField label="Show advanced settings" checked={open} onChange={setOpen} />
       </PanelSectionRow>
-      {open && v?.official && toggle("window", "Only the game's window", "For games that don't fill the PC's screen")}
-      {open && v?.official && toggle("mic", "This Deck's microphone", `Linux PCs: ${host()} uses it while you stream. Headphones keep the game's sound out of it`)}
+      {open && toggle("window", "Only the game's window", "For games that don't fill the PC's screen")}
+      {open && toggle("mic", "This Deck's microphone", `Linux PCs: ${host()} uses it while you stream. Headphones keep the game's sound out of it`)}
       {open && (
         <PanelSectionRow>
           <ToggleField
@@ -1175,7 +1173,7 @@ function Controllers() {
   );
 }
 
-// The official TailRemote streams one of the PC's screens, and a game or Big Picture can open on another.
+// TailRemote streams one of the PC's screens, and a game or Big Picture can open on another.
 type Screen = { id: string; name: string; w: number; h: number; extra: boolean; main: boolean; on: boolean };
 const getScreens = callable<[string], Screen[]>("screens");
 function Screens() {
