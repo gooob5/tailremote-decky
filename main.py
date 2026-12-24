@@ -1203,7 +1203,9 @@ GAIN = "(()=>{const t=window.__trg;if(t){try{t.c.close()}catch(e){}window.__trg=
 # Remote Play parity: keep the PC's launch steps (Steam's console log), busy and lock notices,
 # and a copy of the stream's WebRTC stats, as the viewer gets them.
 TASKHOOK = r"""window.__trExitHook||(window.__trExitHook=1,window.addEventListener('beforeunload',()=>{if(!window.__trKeep&&window.trPanel&&trPanel.status().app)trPanel.closeGame()})),window.__trTaskHook2?1:(window.__trTaskHook2=1,window.addEventListener('tailremote-game-state',e=>{const d=e.detail||{};if(d.state==='task')window.__trTask=d;else if(d.state==='busy')window.__trBusy=d;else if(d.state==='steam')window.__trSteam=d;else if(['not-installed','downloading','installed','shaders','launching','not-started'].includes(d.state))window.__trGS=d}),
-(()=>{const P=RTCPeerConnection.prototype,g=P.getStats;if(P.__trWrap)return;P.__trWrap=1;P.getStats=function(...a){const r=g.apply(this,a);if(!a.length&&r&&r.then)r.then(x=>{const o={t:Date.now()};x.forEach(v=>{if(v.type==='inbound-rtp'&&v.kind==='video')o.v=v;else if(v.type==='inbound-rtp'&&v.kind==='audio')o.a=v;else if(v.type==='candidate-pair'&&v.nominated&&v.state==='succeeded')o.p=v;else if(v.type==='codec')(o.c=o.c||{})[v.id]=v.mimeType});window.__trStatsPrev=window.__trStats;window.__trStats=o}).catch(()=>{});return r}})(),2)"""
+(()=>{const P=RTCPeerConnection.prototype,g=P.getStats;if(P.__trWrap)return;P.__trWrap=1;P.getStats=function(...a){const r=g.apply(this,a);if(!a.length&&r&&r.then)r.then(x=>{const o={t:Date.now()};x.forEach(v=>{if(v.type==='inbound-rtp'&&v.kind==='video')o.v=v;else if(v.type==='inbound-rtp'&&v.kind==='audio')o.a=v;else if(v.type==='candidate-pair'&&v.nominated&&v.state==='succeeded')o.p=v;else if(v.type==='codec')(o.c=o.c||{})[v.id]=v.mimeType});window.__trStatsPrev=window.__trStats;window.__trStats=o}).catch(()=>{});return r}})(),
+// Every picture this Deck's screen really showed: what arrives can be more than that, or come in bursts.
+(()=>{const v=document.getElementById('screen');if(!v||!v.requestVideoFrameCallback)return;const q=window.__trShown=[],f=now=>{q.push(now);if(q.length>600)q.splice(0,300);v.requestVideoFrameCallback(f)};v.requestVideoFrameCallback(f)})(),2)"""
 STATUS = "window.trPanel ? Object.assign(trPanel.status(), {task: window.__trTask || null, busy: window.__trBusy || null, prompt: window.__trPrompt || null, steam: window.__trSteam || null, gs2: window.__trGS || null, canAnswer: !!trPanel.send}) : null"
 def _launch_id(appid, art):
     """the PC's id for the game: a non-Steam game is launched by its 64-bit game id; the Deck's own
@@ -1294,6 +1296,7 @@ setInterval(fix,300);return 2})()"""
 # Stream stats for the quick menu (Remote Play's performance numbers), from the copied WebRTC stats.
 STATS = r"""(()=>{const a=window.__trStats,b=window.__trStatsPrev;if(!a||!a.v)return null;const v=a.v,o={};
 o.res=v.frameWidth?v.frameWidth+'x'+v.frameHeight:'';o.fps=Math.round(v.framesPerSecond||0);
+if(window.__trShown&&!document.hidden){const n=performance.now();o.fps=Math.round(window.__trShown.filter(t=>t>n-2000).length/2)}
 if(b&&b.v&&a.t>b.t){const dt=(v.timestamp-b.v.timestamp)/1000;if(dt>0){o.mbps=+(((v.bytesReceived-b.v.bytesReceived)*8/dt/1e6).toFixed(1));
 const dr=v.packetsReceived-b.v.packetsReceived,dl=Math.max(0,v.packetsLost-b.v.packetsLost);o.loss=dr+dl>0?+(dl*100/(dr+dl)).toFixed(1):0;
 const df=v.framesDecoded-b.v.framesDecoded;if(df>0)o.decode=+((v.totalDecodeTime-b.v.totalDecodeTime)*1000/df).toFixed(1);
@@ -1684,7 +1687,7 @@ class _Host:
         self.official, self.helper, self.link = False, None, None
         self.mic, self.fitted = None, ""
         self.app, self.ran, self.big, self.leave, self.back = "", False, False, False, ""
-        self.known = 0.0
+        self.known = self.shared = 0.0
 
     def begin(self, picker=""):
         """A new stream is being opened."""
@@ -1773,6 +1776,13 @@ class _Host:
                 _eval(ws, "trPanel.says('',true)")
             self.fitted = name
 
+    def sharing(self):
+        """Why the picture may not come: GNOME on the PC waits for its owner's answer. Asked while it's not there."""
+        if not self.helper or time.monotonic() - self.shared < 3:
+            return ""
+        self.shared = time.monotonic()
+        return SHARING.get((self.helper.status() or {}).get("screenShare"), "")
+
     def streamed(self, ws):
         """The name of the PC's screen in the picture."""
         try:
@@ -1793,6 +1803,8 @@ class _Host:
         return False, str(j.get("error") or code) if code else ""
 
 HOST = _Host()
+SHARING = {"off": "The screen @HOST shares is off. Switch it on, or choose another one in the question on @HOST.",
+           "ask": "@HOST asks which screen to share. Choose one there, let it remember that, and press Share."}
 NO_HELPER = "Starting games on @HOST needs the TailRemote Deck Helper there, a small program beside TailRemote. The plugin's page has the one-line install."
 
 def _picker_url():
@@ -1987,6 +1999,9 @@ class Plugin:
                     await asyncio.to_thread(HOST.page, v["webSocketDebuggerUrl"])
                 st = (await asyncio.to_thread(_eval, v["webSocketDebuggerUrl"], "window.trPanel ? trPanel.status() : null") or {}) if v else {}
                 await arrival.check(p, v, st)
+                asks = await asyncio.to_thread(HOST.sharing) if v and not st.get("connected") else ""
+                if asks:
+                    await asyncio.to_thread(_eval, v["webSocketDebuggerUrl"], "(()=>{const s=document.getElementById('connectionSub');if(s){s.hidden=false;s.textContent=%s}})()" % json.dumps(asks))
                 if v and st.get("connected"):
                     if HOST.official and big:
                         ok = bool(HOST.helper and await asyncio.to_thread(HOST.helper.bigpicture, True, await asyncio.to_thread(HOST.streamed, v["webSocketDebuggerUrl"])))
@@ -2085,6 +2100,11 @@ class Plugin:
                     LOG.info("play: status %s", e)
                 if arrival:
                     await arrival.check(p, v, st)
+                if not st.get("connected") and not launched:
+                    asks = await asyncio.to_thread(HOST.sharing)
+                    if asks:
+                        why = asks
+                        await asyncio.to_thread(_eval, ws, SETTEXT % (json.dumps(asks), -1))
                 if st.get("connected") and not launched and time.monotonic() >= retry_at:
                     connected_at = connected_at or time.monotonic()
                     if force and not closed_other:
