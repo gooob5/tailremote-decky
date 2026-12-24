@@ -14,6 +14,7 @@ func TestDesk(t *testing.T) {
 	put := func(name, body string) { _ = os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\n"+body), 0o755) }
 	put("gsettings", `[ "$1" = get ] && cat "`+state+`" || echo "$4" > "`+state+`"`)
 	put("gdbus", "exit 1")
+	put("powerprofilesctl", "exit 1")
 	put("gnome-session-inhibit", `while [ "$1" != sh ]; do shift; done; exec "$@"`)
 	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
 	t.Setenv("HOME", dir)
@@ -52,5 +53,28 @@ func TestDesk(t *testing.T) {
 	t.Setenv("XDG_CURRENT_DESKTOP", "KDE")
 	if newDesk() != nil {
 		t.Fatal("only for GNOME")
+	}
+
+	// The power mode, on any desktop.
+	mode := filepath.Join(dir, "mode")
+	put("powerprofilesctl", `[ "$1" = launch ] || { echo "  performance:"; exit; }
+while [ "$1" != sh ]; do shift; done; echo performance > "`+mode+`"; "$@"; echo own > "`+mode+`"`)
+	in := func(want string) func() bool {
+		return func() bool { b, _ := os.ReadFile(mode); return strings.TrimSpace(string(b)) == want }
+	}
+	here = newDesk()
+	here(true)
+	soon(t, "performance", in("performance"))
+	here(false)
+	soon(t, "the owner's mode", in("own"))
+	bat := filepath.Join(dir, "supply", "BAT0")
+	_ = os.MkdirAll(bat, 0o755)
+	_ = os.WriteFile(filepath.Join(bat, "status"), []byte("Discharging\n"), 0o600)
+	if fast(filepath.Dir(bat)) != nil {
+		t.Fatal("a laptop on its battery keeps its mode")
+	}
+	_ = os.WriteFile(filepath.Join(bat, "scope"), []byte("Device\n"), 0o600)
+	if fast(filepath.Dir(bat)) == nil {
+		t.Fatal("a mouse's battery doesn't count")
 	}
 }

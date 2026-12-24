@@ -34,12 +34,36 @@ func newDesk() func(bool) {
 	home, _ := os.UserHomeDir()
 	d := &desk{marker: filepath.Join(home, ".config/tailremote-deck-helper/banners-off"), run: held}
 	if !strings.Contains(os.Getenv("XDG_CURRENT_DESKTOP"), "GNOME") {
-		return nil
+		if fast("/sys/class/power_supply") == nil {
+			return nil
+		}
+		d.marker = "" // only the power mode
+		return d.here
 	}
 	if _, err := os.Stat(d.marker); err == nil {
 		_ = exec.Command("sh", "-c", deskScript, "sh", d.marker, "back").Run()
 	}
 	return d.here
+}
+
+// The PC's performance power mode for as long as the command after it runs: the desktop puts the owner's own mode
+// back by itself, also after a crash, and leaves a mode alone that the owner picks meanwhile. Not on a laptop that
+// runs on its battery.
+func fast(supplies string) []string {
+	if _, err := exec.LookPath("powerprofilesctl"); err != nil {
+		return nil
+	}
+	states, _ := filepath.Glob(filepath.Join(supplies, "*", "status"))
+	for _, f := range states {
+		scope, _ := os.ReadFile(filepath.Join(filepath.Dir(f), "scope")) // "Device": a mouse or a headset
+		if b, _ := os.ReadFile(f); strings.TrimSpace(string(b)) == "Discharging" && strings.TrimSpace(string(scope)) != "Device" {
+			return nil
+		}
+	}
+	if out, err := exec.Command("powerprofilesctl", "list").Output(); err != nil || !strings.Contains(string(out), "performance:") {
+		return nil
+	}
+	return []string{"powerprofilesctl", "launch", "--profile", "performance", "--reason", "Streaming to the Steam Deck", "--appid", "tailremote-deck-helper"}
 }
 
 // Runs until the returned pipe is closed, or this process ends.
@@ -70,10 +94,12 @@ func (d *desk) here(on bool) {
 		return
 	}
 	args := []string{"sh", "-c", deskScript, "sh", d.marker}
-	if _, err := exec.LookPath("gnome-session-inhibit"); err == nil {
+	if d.marker == "" {
+		args = []string{"sh", "-c", "trap : TERM INT HUP; read -r _"}
+	} else if _, err := exec.LookPath("gnome-session-inhibit"); err == nil {
 		args = append([]string{"gnome-session-inhibit", "--app-id", "tailremote-deck-helper", "--reason", "Streaming to the Steam Deck", "--inhibit", "idle", "--inhibit", "suspend"}, args...)
 	}
-	in, err := d.run(args...)
+	in, err := d.run(append(fast("/sys/class/power_supply"), args...)...)
 	if err != nil {
 		log.Printf("screen: can't keep it on: %v", err)
 		return
