@@ -17,6 +17,7 @@ import (
 const micScript = `f="$1"; p="$2"; n=tailremote_deck_mic; k=default.configured.audio.source
 set_() { [ -n "$1" ] && pw-metadata 0 $k "$1" Spa:String:JSON >/dev/null || pw-metadata -d 0 $k >/dev/null; }
 get_() { pw-metadata 0 $k 2>/dev/null | sed -n "s/.*key:'$k' value:'\(.*\)' type:.*/\1/p" | tail -n 1; }
+mixed() { pw-link -o -l 2>/dev/null | grep -A 1 "^$n:" | grep -q -- '|->'; }
 back() {
   if [ -e "$f" ]; then case "$(get_)" in *$n*) set_ "$(cat "$f")";; esac; rm -f "$f"; fi
   pactl list short modules 2>/dev/null | awk -v n="source_name=$n" 'index($0, n) {print $1}' | xargs -r -n1 pactl unload-module >/dev/null 2>&1
@@ -26,7 +27,11 @@ back
 [ -z "$3" ] || exit 0
 trap : TERM INT HUP
 pactl load-module module-pipe-source source_name=$n file="$p" format=s16le rate=48000 channels=1 source_properties=device.description=Steam_Deck_Microphone >/dev/null || { echo "couldn't add a microphone"; exit 1; }
-mkdir -p "${f%/*}" && get_ > "$f" && pactl set-default-source $n
+# A sound mixer such as OpenXLR can have this microphone among its own. When the default is a mixer's (no real
+# device), it stays: what records from it gets the Deck's voice from there.
+i=0; while [ $i -lt 10 ] && ! mixed; do sleep .1; i=$((i+1)); done
+case "$(get_)" in ''|*alsa_input*|*bluez*) own=;; *) own=1;; esac
+[ -n "$own" ] && mixed || { mkdir -p "${f%/*}" && get_ > "$f" && pactl set-default-source $n; }
 echo ok
 read -r _
 back`
