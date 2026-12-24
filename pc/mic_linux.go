@@ -14,19 +14,41 @@ import (
 
 // A shell makes the microphone and puts everything back when its input ends, so also when the helper
 // crashes. The file has the owner's own default microphone, for the case where the whole PC went off.
-const micScript = `f="$1"; p="$2"; n=tailremote_deck_mic; k=default.configured.audio.source
+// The microphone is a PipeWire process of its own. As a module of the PC's sound server (pactl load-module
+// module-pipe-source) it took that down now and then when it was removed, and all sound with it.
+const micScript = `f="$1"; p="$2"; c="$2.conf"; n=tailremote_deck_mic; k=default.configured.audio.source
 set_() { [ -n "$1" ] && pw-metadata 0 $k "$1" Spa:String:JSON >/dev/null || pw-metadata -d 0 $k >/dev/null; }
 get_() { pw-metadata 0 $k 2>/dev/null | sed -n "s/.*key:'$k' value:'\(.*\)' type:.*/\1/p" | tail -n 1; }
 mixed() { pw-link -o -l 2>/dev/null | grep -A 1 "^$n:" | grep -q -- '|->'; }
 back() {
   if [ -e "$f" ]; then case "$(get_)" in *$n*) set_ "$(cat "$f")";; esac; rm -f "$f"; fi
-  pactl list short modules 2>/dev/null | awk -v n="source_name=$n" 'index($0, n) {print $1}' | xargs -r -n1 pactl unload-module >/dev/null 2>&1
-  rm -f "$p"
+  pkill -f "^pipewire -c $c\$" 2>/dev/null
+  pactl list short modules 2>/dev/null | awk -v n="source_name=$n" 'index($0, n) {print $1}' | xargs -r -n1 pactl unload-module >/dev/null 2>&1 # of a helper before 1.23.1
+  rm -f "$p" "$c"
 }
 back
 [ -z "$3" ] || exit 0
 trap : TERM INT HUP
-pactl load-module module-pipe-source source_name=$n file="$p" format=s16le rate=48000 channels=1 source_properties=device.description=Steam_Deck_Microphone >/dev/null || { echo "couldn't add a microphone"; exit 1; }
+cat > "$c" <<END
+context.properties = { log.level = 0 }
+context.spa-libs = { audio.convert.* = audioconvert/libspa-audioconvert support.* = support/libspa-support }
+context.modules = [
+  { name = libpipewire-module-protocol-native }
+  { name = libpipewire-module-client-node }
+  { name = libpipewire-module-adapter }
+  { name = libpipewire-module-pipe-tunnel args = {
+    tunnel.mode = source pipe.filename = "$p"
+    audio.format = S16LE audio.rate = 48000 audio.channels = 1 audio.position = [ MONO ]
+    stream.props = { node.name = $n node.description = "Steam Deck Microphone" device.description = "Steam Deck Microphone"
+      media.class = Audio/Source device.icon-name = audio-input-microphone
+      node.driver = true priority.driver = 50000 priority.session = 2000 } } }
+]
+END
+pipewire -c "$c" </dev/null >/dev/null 2>&1 &
+i=0; until pactl list short sources 2>/dev/null | grep -q "[[:space:]]$n[[:space:]]"; do
+  i=$((i+1)); [ $i -lt 40 ] && kill -0 $! 2>/dev/null || { back; echo "couldn't add a microphone"; exit 1; }
+  sleep .1
+done
 # A sound mixer such as OpenXLR can have this microphone among its own. When the default is a mixer's (no real
 # device), it stays: what records from it gets the Deck's voice from there.
 i=0; while [ $i -lt 10 ] && ! mixed; do sleep .1; i=$((i+1)); done
@@ -71,7 +93,7 @@ func micArgs(more ...string) []string {
 }
 
 func newMicHub() *micHub {
-	for _, p := range []string{"pactl", "pw-metadata"} {
+	for _, p := range []string{"pactl", "pw-metadata", "pipewire", "pkill"} {
 		if _, err := exec.LookPath(p); err != nil {
 			return &micHub{}
 		}
