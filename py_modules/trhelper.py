@@ -387,6 +387,8 @@ const limits={fps:0,mbps:0,height:0,...o.limits};let shown='';
 const push=()=>{const s=sid();if(!s||!up())return;shown=s;const b={};if(limits.fps)b.fps=[30,60,90].find(f=>f>=limits.fps&&(f>30||!o.linux))||120;if(limits.mbps){b.maxBitrateMbps=limits.mbps;b.updateBitrate=true;if(!b.fps)b.fps=60}
  if(Object.keys(b).length)api('/api/sessions/'+encodeURIComponent(s)+'/stream','POST',b).catch(()=>{shown=''})};
 setInterval(()=>{if(up()&&sid()!==shown)push()},1000);
+// Sent once, the bandwidth limit didn't always hold (80 Mb/s under a limit of 50): say it again.
+setInterval(()=>{if(limits.mbps)push()},15000);
 // How many lines of the PC's screen are sent. The viewer asks for as many as this Deck shows; a limit asks for
 // fewer, and when only a window of the screen is shown, the whole screen needs more for the window to be sharp.
 // The PC takes this only in the request for a stream, so a change makes a new one.
@@ -396,9 +398,12 @@ const want=()=>{const c=only(),h=limits.height;if(!c)return h||lines();
  return Math.min(c[5],Math.round(h?h*c[5]/c[3]:c[5]*Math.min(innerWidth/c[2],innerHeight/c[3])*(devicePixelRatio||1)))};
 const ask=window.fetch;window.fetch=function(u,i){try{if(i&&i.body&&String(u&&u.url||u).split('?')[0].endsWith('/api/offer')){const b=JSON.parse(i.body),n=want();sent=n;exact=limits.height>0;
  if(n!==lines()){b.maxHeight=Math.max(320,n);b.maxWidth=Math.max(b.maxWidth||0,b.maxHeight*4)}
+ if(limits.mbps)b.maxBitrateMbps=limits.mbps;
  i={...i,body:JSON.stringify(b)}}}catch(e){}return ask.call(window,u,i)};
-setInterval(()=>{if(!up())return;const n=want(),s=sent||lines(),off=limits.height||exact?Math.abs(n/s-1)>.05:n>s*1.15;
- steady=off&&Math.abs(n-need)<8?steady+1:0;need=n;if(steady>=2){steady=0;$('reconnect').click()}},700);
+// Fewer lines are asked for again too, a little later: a game that was in a window only while it started would
+// otherwise stay at the window's size, far more than this Deck shows.
+setInterval(()=>{if(!up())return;const n=want(),s=sent||lines(),off=limits.height||exact?Math.abs(n/s-1)>.05:n>s*1.15||n<s/1.15;
+ steady=off&&Math.abs(n-need)<8?steady+1:0;need=n;if(steady>=(n<s?8:2)){steady=0;sent=n;$('reconnect').click()}},700);
 // Only the game's window: the viewer's stage becomes so large that the window fills this Deck, and the rest is
 // cut away. The pointer still meets what it's over, as the viewer measures its stage itself.
 const cut=()=>{const c=only(),k=c?[...c,innerWidth,innerHeight].join():'';if(k===cutKey)return;cutKey=k;const z=st.style;
