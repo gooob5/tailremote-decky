@@ -3,7 +3,7 @@ import sys
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "pc"))
-from permit_linux import GONE, plan  # noqa: E402
+from permit_linux import GONE, join, plan, split  # noqa: E402
 
 A, B = "ACR:Big:1", "SPT:Small:2"
 rec = lambda screen: (screen, "perms", "data of " + screen)  # noqa: E731
@@ -11,6 +11,12 @@ rec = lambda screen: (screen, "perms", "data of " + screen)  # noqa: E731
 
 def saved(key, screen, gone=0):
     return {"key": key, "screen": screen, "perms": "perms", "data": "data of " + screen, "gone": gone}
+
+
+class File(unittest.TestCase):
+    def test_what_follows_the_key_stays(self):
+        for text, parts in (("k", ("k", "")), ("k\nclipboard=1\n", ("k", "clipboard=1")), ("", ("", ""))):
+            self.assertEqual((split(text), join(*parts)), (parts, text))
 
 
 class Plan(unittest.TestCase):

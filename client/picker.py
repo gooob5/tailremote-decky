@@ -1,7 +1,7 @@
 #!/usr/bin/python3 -I
 """TailRemote picker: lists tailnet hosts answering on the viewer port, serves a
 controller-friendly menu on 127.0.0.1, and exits when the launcher stops it."""
-import json, os, shutil, ssl, subprocess, sys, urllib.request
+import json, os, shutil, ssl, subprocess, sys, urllib.error, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -36,6 +36,20 @@ def helper(host, code=""):
         with urllib.request.urlopen(r, timeout=3) as a: return json.loads(a.read(100000)).get("steam") is True
     except Exception: return False
 
+SESSIONS = {}
+def status(base, code):
+    """TailRemote's status with its code: signed in as its own page does (method, code: since 2.6.0; token: before)."""
+    for _ in range(2):
+        known = base in SESSIONS
+        if not known:
+            r = urllib.request.Request(base + "/api/auth", json.dumps({"method": "code", "code": code, "token": code}).encode(), {"Origin": base, "Content-Type": "application/json"})
+            with urllib.request.urlopen(r, timeout=3) as a: SESSIONS[base] = (a.headers.get("Set-Cookie") or "").split(";")[0]
+        try:
+            with urllib.request.urlopen(urllib.request.Request(base + "/api/status", headers={"Cookie": SESSIONS[base]}), timeout=3) as a: return json.loads(a.read(200000))
+        except urllib.error.HTTPError:
+            SESSIONS.pop(base, None)
+            if not known: raise
+
 def direct():
     """The PC chosen in the plugin that's reached on the home network, without Tailscale."""
     try: known = json.load(open(DIRECT))
@@ -44,8 +58,7 @@ def direct():
     for d in known if isinstance(known, list) else []:
         try:
             base = f"http://{d['ip']}:{int(d['port'])}"
-            r = urllib.request.Request(base + "/api/status", headers={"Cookie": "tr_auth={0}; tr_direct={0}".format(d["code"])})
-            with urllib.request.urlopen(r, timeout=3) as a: st = json.loads(a.read(200000))
+            st = status(base, d["code"])
             out.append({"name": d["name"], "dns": d["key"], "desc": f"{d['ip']}, on this network", "os": st.get("platform", ""), "url": f"{base}/t/{d['code']}",
                         "bigpicture": helper(d["ip"], d["code"])})
         except Exception: pass

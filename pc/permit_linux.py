@@ -48,6 +48,17 @@ def plan(saved, key, records, on, now):
     return keep, back, use
 
 
+def split(text):
+    """TailRemote's file: its key, and since 2.6.0 lines after it (clipboard=1: GNOME was asked for that too).
+    Without them TailRemote doesn't use the key, and GNOME asks again."""
+    key, _, more = text.partition("\n")
+    return key.strip(), more.strip()
+
+
+def join(key, more):
+    return key + ("\n" + more + "\n" if more else "")
+
+
 def write(path, text):
     os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
     tmp = "%s.%d" % (path, os.getpid())
@@ -99,9 +110,13 @@ def main(config):
         saved = json.loads(read(mine) or "[]")
     except ValueError:
         saved = []
-    key = read(keyfile)
+    text = read(keyfile)
+    key, more = split(text)
     records = {k: record(k) for k in {key, *(s["key"] for s in saved)} if k}
     keep, back, use = plan(saved, key, records, on, int(time.time()))
+    for s in keep:
+        if s["key"] == key and s.get("more", "") != more:
+            s["more"] = more
     if keep != saved:
         write(mine, json.dumps(keep))
     for s in back:
@@ -110,8 +125,8 @@ def main(config):
             GLib.Variant.parse(GLib.VariantType("a{sas}"), s["perms"], None, None),
             GLib.Variant.new_variant(GLib.Variant.parse(None, s["data"], None, None))))
         print("GNOME had lost the screen you share (%s); put back" % s["screen"].split(":")[1])
-    if use and use != key and read(keyfile) == key:
-        write(keyfile, use)
+    if use and use != key and read(keyfile) == text:
+        write(keyfile, join(use, next((s.get("more", "") for s in keep if s["key"] == use), "")))
         print("TailRemote's key to the shared screen: put back" if not key else "TailRemote's key: the one for the screen that's on")
     print("state", "ready" if any(s["key"] == use and s["screen"] in on for s in keep) else "off" if keep else "ask")
 

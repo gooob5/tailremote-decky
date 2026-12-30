@@ -3,7 +3,8 @@
     python3 tests/official.py http://192.168.1.20:7444/t/ABC123 linux /path/to/chrome
 
 The second word is the system it must say it is. Without a browser, only what needs none. The build runs this
-on Linux, Windows and macOS (.github/workflows/official.yml). It connects for real: it ends another stream."""
+on Linux (official-linux.sh), Windows and macOS (.github/workflows/official.yml); "helper" as a fourth word: the
+helper must be there too. It connects for real: it ends another stream."""
 import json, os, subprocess, sys, tempfile, time, types, urllib.request
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
@@ -49,7 +50,7 @@ check("the address with its code is understood", bool(code and ip and port), (le
 check("a wrong code is refused", M._probe_direct({"ip": ip, "port": port, "code": "WRONG2"}) == "code")
 def raw(timeout=20):
     t = time.monotonic()
-    q = urllib.request.Request(f"http://{ip}:{port}/api/status", headers={"Cookie": T.code_cookie(code)})
+    q = urllib.request.Request(f"http://{ip}:{port}/api/status", headers={"Cookie": T._session(ip, port, code, timeout)[1]})
     try:
         with urllib.request.urlopen(q, timeout=timeout) as a:
             says = f"{a.status}, {len(a.read())} bytes"
@@ -64,6 +65,16 @@ h = h if isinstance(h, dict) else {}
 check("it answers", h.get("platform") == platform, {k: h.get(k) for k in ("platform", "helper", "steam", "controller")})
 near = until(lambda: [x for x in T.discover(2) if x["port"] == port], 8) or []
 print("      found on the network by itself:", [(x["os"], x["port"]) for x in near])
+
+if "helper" in sys.argv[4:]:
+    check("the helper takes TailRemote's code", h.get("helper") is True)
+sys.path.insert(0, os.path.join(ROOT, "client"))
+import picker
+try:
+    says = picker.status(f"http://{ip}:{port}", code)
+except Exception as e:
+    says = {"error": str(e)}
+check("the picker's list can ask it too", says.get("platform") == platform, says.get("error", ""))
 
 if h.get("helper"):
     link = T.Link(T.Helper(ip, code))
