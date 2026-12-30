@@ -150,9 +150,11 @@ class FakePC(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     log_message = lambda self, *a: None
 
-    def answer(self, code, j):
+    def answer(self, code, j, cookie=""):
         b = json.dumps(j).encode()
         self.send_response(code)
+        if cookie:
+            self.send_header("Set-Cookie", cookie + "; Path=/; HttpOnly; SameSite=Strict")
         self.send_header("Content-Length", str(len(b)))
         self.end_headers()
         self.wfile.write(b)
@@ -160,7 +162,7 @@ class FakePC(BaseHTTPRequestHandler):
     def do_GET(self):
         pc = self.server.pc
         if self.path == "/api/status":
-            if "tr_direct=ABC123" not in str(self.headers.get("Cookie")).split("; "):  # as Windows names it
+            if self.headers.get("Cookie") != pc["cookie"]:
                 return self.answer(401, {"error": "x"})
             return self.answer(200, {"name": "GAMER", "platform": "windows", "lan": [{"mac": "00:11:22:33:44:55", "ip": "10.0.0.9"}, {"mac": "AA:bb:22:33:44:55", "ip": "127.0.0.1"}]})
         if self.headers.get("X-TailRemote-Deck") != "1" or self.headers.get("Authorization") != "TailRemote ABC123":
@@ -178,15 +180,26 @@ class FakePC(BaseHTTPRequestHandler):
 
     def do_POST(self):
         pc = self.server.pc
-        pc["posts"].append((self.path, json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)))))
+        body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)))
+        if self.path == "/api/auth":
+            pc["signed"] += 1
+            new = pc["cookie"].startswith("tr_sess=")
+            ok = body.get("method") == "code" and body.get("code") == "ABC123" if new else body.get("token") == "ABC123"
+            if self.headers.get("Origin") != "http://" + self.headers["Host"]:
+                return self.answer(403, {})
+            return self.answer(200, {"ok": True}, pc["cookie"]) if ok else self.answer(401, {})
+        pc["posts"].append((self.path, body))
         self.answer(pc["reply"][0], pc["reply"][1])
 
 
 class Direct(Base):
+    COOKIE = "tr_sess=" + "5e" * 32  # since TailRemote 2.6.0
+
     def setUp(self):
         super().setUp()
         self.srv = ThreadingHTTPServer(("127.0.0.1", 0), FakePC)
-        self.srv.pc = self.pc = {"got": [], "cut": 1000, "posts": [], "reply": (200, {"ok": True})}
+        self.srv.pc = self.pc = {"got": [], "cut": 1000, "posts": [], "reply": (200, {"ok": True}), "cookie": self.COOKIE, "signed": 0}
+        T._sessions.clear()
         threading.Thread(target=self.srv.serve_forever, daemon=True).start()
         self.port, T.HELPER_PORT = self.srv.server_port, self.srv.server_port
         T.Helper.__init__.__defaults__ = ("", self.port)
@@ -214,6 +227,14 @@ class Direct(Base):
         self.assertIn("6 letters", self.use("!")["why"])
         self.assertFalse(self.use("ABC123", "8.8.8.8")["ok"])
         self.assertTrue(self.use(f"http://127.0.0.1:{self.port}/t/ABC123", "", 1)["ok"])
+
+    def test_the_session_is_kept_and_renewed(self):
+        ask = lambda code="ABC123": T.direct_status("127.0.0.1", self.port, code)
+        self.assertEqual((ask()["name"], ask()["name"], self.pc["signed"]), ("GAMER", "GAMER", 1))
+        if self.COOKIE.startswith("tr_sess="):
+            self.pc["cookie"] = "tr_sess=" + "0f" * 32  # TailRemote was restarted
+            self.assertEqual((ask()["name"], self.pc["signed"]), ("GAMER", 2))
+        self.assertEqual(ask("WRONG2"), "code")
 
     def test_picker_and_leaving(self):
         self.use("ABC123")
@@ -317,6 +338,10 @@ class Direct(Base):
         self.wait(lambda: [k for k, _ in self.pc["got"]][:2] == [b"M", b"I"])
         l.close()
         self.assertFalse(l.send(b"P", b""))
+
+
+class DirectBefore260(Direct):
+    COOKIE = "tr_direct=ABC123"  # as Windows named it; the code itself
 
 
 class Parts(unittest.TestCase):

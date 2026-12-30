@@ -8,7 +8,7 @@ on:
     - cron: '17 5 * * 1' # Mondays: a new TailRemote can change the page the plugin adds itself to
   push:
     branches: [main]
-    paths: [main.py, 'py_modules/**', 'pc/**', tests/official.py, .github/workflows/official.yml]
+    paths: [main.py, 'py_modules/**', 'pc/**', client/picker.py, tests/official.py, tests/official-linux.sh, .github/workflows/official.yml]
 
 permissions:
   contents: read
@@ -71,6 +71,27 @@ jobs:
           # Shown on the run's page to everyone; the log needs a GitHub account.
           $l = (@(Tail out.txt) + @(Tail py.txt) + @(Tail helper.log)) -replace 'http://\S+', 'http://...' -join '%0A'
           Write-Host "::$(if ($rc) { 'error' } else { 'notice' })::$l"
+          exit $rc
+
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: pc/go.mod
+          cache: false
+      - name: Try it
+        # On Sway without a screen: GNOME's question can't be answered on a build machine.
+        run: |
+          rc=0
+          bash tests/official-linux.sh > out.txt 2>&1 || rc=1
+          cat out.txt
+          l=$(tail -40 out.txt | sed -E 's#http://[^ ]+#http://...#g' | tr -d '\r' | awk '{printf "%s%%0A", $0}')
+          if [ $rc = 0 ]; then echo "::notice::$l"; else echo "::error::$l"; fi
           exit $rc
 
   macos:

@@ -133,7 +133,7 @@ func normalCode(s string) string {
 
 func (a *auth) askTailRemote(code string) bool {
 	base := fmt.Sprintf("http://127.0.0.1:%d", a.directPort)
-	body, _ := json.Marshal(map[string]string{"token": code})
+	body, _ := json.Marshal(map[string]string{"method": "code", "code": code, "token": code}) // token: before 2.6.0
 	r, err := http.NewRequest("POST", base+"/api/auth", bytes.NewReader(body))
 	if err != nil {
 		return false
@@ -148,8 +148,8 @@ func (a *auth) askTailRemote(code string) bool {
 		return false
 	}
 	defer res.Body.Close()
-	c0 := res.Header.Get("Set-Cookie") // named tr_auth on Linux, tr_direct on Windows
-	return res.StatusCode == 200 && (strings.HasPrefix(c0, "tr_auth=") || strings.HasPrefix(c0, "tr_direct="))
+	c0 := res.Header.Get("Set-Cookie") // tr_sess since 2.6.0; before, tr_auth on Linux and tr_direct on Windows
+	return res.StatusCode == 200 && (strings.HasPrefix(c0, "tr_sess=") || strings.HasPrefix(c0, "tr_auth=") || strings.HasPrefix(c0, "tr_direct="))
 }
 
 // Asks Tailscale's program. A PC can have more than one, and not every one works.

@@ -113,22 +113,49 @@ def clean_code(code):
         s = s.replace("-", "").upper().replace("O", "0").replace("I", "1").replace("L", "1")
     return (s if re.fullmatch(r"[A-Za-z0-9_.~-]{4,64}", s) else ""), ip, port
 
-def code_cookie(code):
-    """The code as a browser keeps it: TailRemote names it one way on Linux, another on Windows and macOS."""
-    return f"tr_auth={code}; tr_direct={code}"
+_sessions = {}  # (ip, port, code) -> the cookie TailRemote gave for it
+
+def _session(ip, port, code, timeout):
+    """Sign in with the code, as TailRemote's own page does. (HTTP status, "name=value" of its cookie)"""
+    c = http.client.HTTPConnection(ip, port, timeout=timeout)
+    try:
+        # method and code: since 2.6.0, which answers with a cookie of its own; token: before, when it was the code itself.
+        c.request("POST", "/api/auth", json.dumps({"method": "code", "code": code, "token": code}),
+                  {"Origin": f"http://{ip}" + (f":{port}" if port != 80 else ""), "Content-Type": "application/json"})
+        r = c.getresponse()
+        r.read(10_000)
+        cookie = (r.getheader("Set-Cookie") or "").split(";")[0].strip()
+        return r.status, cookie if cookie.startswith(("tr_sess=", "tr_auth=", "tr_direct=")) else ""
+    finally:
+        c.close()
 
 def direct_status(ip, port, code, timeout=3):
     """TailRemote's status with that code. None: not there; "code": it doesn't take the code."""
+    who = (ip, port, code)
     try:
-        c = http.client.HTTPConnection(ip, port, timeout=timeout)
-        c.request("GET", "/api/status", headers={"Cookie": code_cookie(code)})
-        r = c.getresponse()
-        b = r.read(200_000)
-        c.close()
-        if r.status in (401, 403, 429):
-            return "code"
-        j = json.loads(b)
-        return j if isinstance(j, dict) and j.get("platform") else None
+        for _ in range(2):  # once more when the session it gave before has ended
+            known = who in _sessions
+            if not known:
+                status, cookie = _session(ip, port, code, timeout)
+                if status in (401, 403, 429):
+                    return "code"
+                if status != 200 or not cookie:
+                    return None
+                _sessions[who] = cookie
+            c = http.client.HTTPConnection(ip, port, timeout=timeout)
+            try:
+                c.request("GET", "/api/status", headers={"Cookie": _sessions.get(who, "")})
+                r = c.getresponse()
+                b = r.read(200_000)
+            finally:
+                c.close()
+            if r.status not in (401, 403, 429):
+                j = json.loads(b)
+                return j if isinstance(j, dict) and j.get("platform") else None
+            _sessions.pop(who, None)
+            if not known:
+                break
+        return "code"
     except (OSError, ValueError, http.client.HTTPException):
         return None
 

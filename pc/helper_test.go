@@ -171,10 +171,10 @@ func TestWhois(t *testing.T) {
 }
 
 func TestAskTailRemote(t *testing.T) {
-	cookie := "tr_auth"
+	cookie, body := "tr_auth", `{"code":"GOOD12","method":"code","token":"GOOD12"}`
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
-		if r.Method == "POST" && r.URL.Path == "/api/auth" && r.Header.Get("Origin") == "http://"+r.Host && string(b) == `{"token":"GOOD12"}` {
+		if r.Method == "POST" && r.URL.Path == "/api/auth" && r.Header.Get("Origin") == "http://"+r.Host && string(b) == body {
 			w.Header().Set("Set-Cookie", cookie+"=GOOD12; Path=/")
 			return
 		}
@@ -187,6 +187,9 @@ func TestAskTailRemote(t *testing.T) {
 	}
 	if cookie = "tr_direct"; !a.askTailRemote("GOOD12") {
 		t.Fatal("as on Windows")
+	}
+	if cookie = "tr_sess"; !a.askTailRemote("GOOD12") {
+		t.Fatal("as since 2.6.0")
 	}
 	if cookie = "other"; a.askTailRemote("GOOD12") {
 		t.Fatal("not TailRemote")
