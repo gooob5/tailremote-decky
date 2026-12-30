@@ -39,5 +39,6 @@ for _ in $(seq 40); do tailremote direct on --port 7444 > "$W/direct" 2>&1 && br
 sleep 2
 rc=0
 timeout 200 python3 tests/official.py "http://$ip:7444/t/$(tailremote direct token)" linux "$chrome" helper || rc=1
+timeout 200 python3 tests/service.py "http://$ip:7444/t/$(tailremote direct token)" "$chrome" || rc=1
 [ $rc = 0 ] || tail -n 15 "$W"/host.log "$W"/helper.log
 exit $rc
