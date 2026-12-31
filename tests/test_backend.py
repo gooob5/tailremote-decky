@@ -401,5 +401,70 @@ class DeckButtons(unittest.TestCase):
         self.assertEqual(M._for_pc(plain, False, True)[9], 0x20)  # the plugin's own "PC's Steam menu"
 
 
+class Page(unittest.TestCase):
+    """The stream's page: found cheaply, and only one thing at a time acts on it."""
+    def browser(self):
+        class H(BaseHTTPRequestHandler):
+            def do_GET(self):
+                b = b'[{"type":"page","url":"http://127.0.0.1:1/"}]'
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(b)))
+                self.end_headers()
+                self.wfile.write(b)
+
+            def log_message(self, *a):
+                pass
+        s = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=s.serve_forever, daemon=True).start()
+        return s
+
+    def test_known_port_first(self):
+        a, b, looked, was = self.browser(), self.browser(), [], M._find_ports
+        M._find_ports = lambda: looked.append(1) or [b.server_port]
+        try:
+            M._port = a.server_port
+            self.assertEqual((len(M._pages()), looked), (1, []))  # no look through the processes
+            a.shutdown()
+            a.server_close()
+            self.assertEqual((len(M._pages()), looked, M._port), (1, [1], b.server_port))
+        finally:
+            M._find_ports, M._port = was, None
+            b.shutdown()
+            b.server_close()
+
+    def test_arguments(self):
+        want = ["/opt/chrome", "--user-data-dir=/home/a b/tailremote-profile", "--remote-debugging-port=9333"]
+        self.assertEqual(M._args("\0".join(want).encode() + b"\0"), want)
+        self.assertEqual(M._args(" ".join(want).encode() + b"\0"), want)  # as Chrome rewrites it
+
+    def test_asked_once(self):
+        asked, was = [], (M._probe, M._host_dns, M.trhelper.Helper)
+        M._probe = lambda p: asked.append(1) or time.sleep(0.05)
+        M._host_dns = lambda: "gamer.x.ts.net"
+        M.trhelper.Helper = lambda *a: types.SimpleNamespace(status=lambda: None)
+        try:
+            h = M._Host()
+            ts = [threading.Thread(target=h.settle) for _ in range(5)]
+            [t.start() for t in ts]
+            [t.join() for t in ts]
+            self.assertEqual(asked, [1])
+        finally:
+            M._probe, M._host_dns, M.trhelper.Helper = was
+
+    def test_connect_ends_with_the_next_launch(self):
+        async def go():
+            for end in (lambda p: p.play("x"), lambda p: p.command("leave")):
+                p = M.Plugin()
+                t = p._pad_task = asyncio.create_task(asyncio.sleep(60))
+                await end(p)
+                await asyncio.sleep(0)
+                self.assertTrue(t.cancelled())
+        was, M._pages = M._pages, lambda: []
+        try:
+            asyncio.run(go())
+        finally:
+            M._pages = was
+
+
 if __name__ == "__main__":
     unittest.main()

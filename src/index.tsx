@@ -371,7 +371,7 @@ const shortcutRunning = () => {
 // the PC's Steam stops a launch for a EULA or a launch option: the host sends the details,
 // the Deck shows Steam's own streaming dialog (streamingStore, as Remote Play does), and the
 // answer Steam's dialog would send to the streaming host is caught and sent to the PC instead.
-const TR_VERSION = "1.23.2";
+const TR_VERSION = "1.24.0";
 const SWRAP = ["AcceptStreamingEULA", "StreamingSetLaunchOption", "StreamingContinueStreamGame", "CancelStreamGame", "StreamingCancelStreamGame", "StreamingSetCloudConflictResolution"];
 // the PC's cloud-save times from Steam's action details: any number field named like local/remote time.
 function cloudTimes(d: any): { local: number; remote: number } | null {
@@ -1116,9 +1116,19 @@ const steamPads = (): Pad[] => {
   }
   return out;
 };
+// Runs fn 10 times a second while TailRemote runs, else once a second. Returns how to stop it.
+function watchFast(fn: () => void): () => void {
+  let timer = 0;
+  const tick = () => {
+    timer = setTimeout(tick, shortcutRunning() === false ? 1000 : 100) as unknown as number;
+    fn();
+  };
+  tick();
+  return () => clearTimeout(timer);
+}
 let padsTold = "[]";
 const watchPads = () =>
-  setInterval(() => {
+  watchFast(() => {
     let now: Pad[] = [];
     try {
       if (shortcutRunning() === true) now = steamPads();
@@ -1129,7 +1139,7 @@ const watchPads = () =>
     if (key === padsTold) return;
     padsTold = key;
     sendPads(now).catch(() => (padsTold = ""));
-  }, 100);
+  });
 
 const PLAYERS = [
   { data: "auto", label: "Automatic" },
@@ -1334,10 +1344,10 @@ export default definePlugin(() => {
   const unHooks = guard("hooks", installHooks, () => {});
   // While a menu of the Deck's own is open, its controls aren't the PC's.
   let menuOpen = false;
-  const menuWatch = setInterval(() => {
+  const stopMenuWatch = watchFast(() => {
     const now = !!(window as any).SteamUIStore?.WindowStore?.GamepadUIMainWindowInstance?.MenuStore?.m_eOpenSideMenu;
-    if (now !== menuOpen) void deckMenu((menuOpen = now));
-  }, 100);
+    if (now !== menuOpen) void deckMenu((menuOpen = now)).catch(() => {});
+  });
   // Test hooks: drive and read Big Picture over Steam's DevTools port (tools/trtest.py), so
   // updates can be checked without anyone pressing buttons.
   const hist = () => (window as any).SteamUIStore?.WindowStore?.GamepadUIMainWindowInstance?.m_history;
@@ -1436,7 +1446,7 @@ export default definePlugin(() => {
       };
     },
   };
-  const padTimer = watchPads();
+  const stopPads = watchPads();
   // A session that ended while Steam or the plugin was down leaves the shortcut dressed.
   setTimeout(() => {
     if (localStorage.getItem(DRESS) && shortcutRunning() === false) void undress("left over from an earlier session");
@@ -1448,8 +1458,8 @@ export default definePlugin(() => {
     icon: <Icon />,
     onDismount() {
       clearInterval(watching);
-      clearInterval(padTimer);
-      clearInterval(menuWatch);
+      stopPads();
+      stopMenuWatch();
       rp.dispose();
       unHooks();
       promptUndo?.();

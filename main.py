@@ -159,8 +159,22 @@ STATE = os.path.join(decky.DECKY_USER_HOME, ".local/state/tailremote/dbg.port")
 _port = None
 
 def _candidate_ports():
-    """TailRemote's browser debug port: the launcher's state file, then any browser
-    started with --remote-debugging-port (DevToolsActivePort for port 0), Steam's own excluded."""
+    """TailRemote's browser debug port: the last one that answered, then the launcher's state file, then any browser
+    started with --remote-debugging-port (DevToolsActivePort for port 0), Steam's own excluded. One at a time:
+    looking through every process is only for when the known port doesn't answer."""
+    known = _port
+    if known:
+        yield known
+    for p in _find_ports():
+        if p != known:
+            yield p
+
+def _args(cmdline):
+    """A process's arguments. Chrome sometimes writes its own again as one text, with spaces between them."""
+    args = [a.decode("utf-8", "replace") for a in cmdline.split(b"\0") if a]
+    return re.split(r" (?=--)", args[0]) if len(args) == 1 else args
+
+def _find_ports():
     ports, preferred = [], []
     try:
         ports.append(int(open(STATE).read().strip()))
@@ -170,7 +184,8 @@ def _candidate_ports():
         if not pid.isdigit():
             continue
         try:
-            args = [a.decode("utf-8", "replace") for a in open(f"/proc/{pid}/cmdline", "rb").read().split(b"\0") if a]
+            with open(f"/proc/{pid}/cmdline", "rb") as f:
+                args = _args(f.read())
         except Exception:
             continue
         if not args or "steamwebhelper" in args[0] or any("steamwebhelper" in a for a in args[:2]):
@@ -189,7 +204,7 @@ def _candidate_ports():
                     pass
         (preferred if any("tailremote" in a.lower() for a in args) else ports).extend(found)
     out = []
-    for p in [_port] + preferred + ports:
+    for p in preferred + ports:
         if p and p != 8080 and p not in out:
             out.append(p)
     return out
@@ -219,8 +234,8 @@ def _mask(msg, mask):
     m = int.from_bytes((mask * (len(msg) // 4 + 1))[:len(msg)], "big")
     return (int.from_bytes(msg, "big") ^ m).to_bytes(len(msg), "big") if msg else b""
 
-def _eval(ws_url, expr):
-    expr = fill(expr)
+def _ws_open(ws_url):
+    """A connection to a page of the browser: (socket, what came after the greeting)."""
     hostport, path = ws_url.split("://", 1)[1].split("/", 1)
     host, port = hostport.rsplit(":", 1)
     s = socket.create_connection((host, int(port)), timeout=5)
@@ -237,17 +252,28 @@ def _eval(ws_url, expr):
         head, data = data.split(b"\r\n\r\n", 1)
         if b" 101" not in head.split(b"\r\n", 1)[0]:
             raise OSError("no websocket upgrade")
+        return s, data
+    except BaseException:
+        s.close()
+        raise
+
+def _ws_send(s, msg):
+    n = len(msg)
+    if n < 126:
+        hdr = bytes([0x81, 0x80 | n])
+    elif n < 65536:
+        hdr = bytes([0x81, 0x80 | 126]) + struct.pack(">H", n)
+    else:
+        hdr = bytes([0x81, 0x80 | 127]) + struct.pack(">Q", n)
+    mask = os.urandom(4)
+    s.sendall(hdr + mask + _mask(msg, mask))
+
+def _eval(ws_url, expr):
+    s, data = _ws_open(ws_url)
+    try:
         msg = json.dumps({"id": 1, "method": "Runtime.evaluate",
-                          "params": {"expression": expr, "returnByValue": True, "awaitPromise": True}}).encode()
-        n = len(msg)
-        if n < 126:
-            hdr = bytes([0x81, 0x80 | n])
-        elif n < 65536:
-            hdr = bytes([0x81, 0x80 | 126]) + struct.pack(">H", n)
-        else:
-            hdr = bytes([0x81, 0x80 | 127]) + struct.pack(">Q", n)
-        mask = os.urandom(4)
-        s.sendall(hdr + mask + _mask(msg, mask))
+                          "params": {"expression": fill(expr), "returnByValue": True, "awaitPromise": True}}).encode()
+        _ws_send(s, msg)
 
         def need(k):
             nonlocal data
@@ -456,9 +482,10 @@ class _DeckPad:
                 if whole and r[10] & 30 and now - touched > 0.05:
                     touched = now
                     try:
-                        page = page or cls._connect(ws_url)
-                        msg, mask = b'{"id":1,"method":"Runtime.evaluate","params":{"expression":"window.__trPadTouch&&__trPadTouch()"}}', os.urandom(4)
-                        page.sendall(bytes([129, 128 | len(msg)]) + mask + _mask(msg, mask))
+                        if not page:
+                            page = _ws_open(ws_url)[0]
+                            page.settimeout(None)
+                        _ws_send(page, b'{"id":1,"method":"Runtime.evaluate","params":{"expression":"window.__trPadTouch&&__trPadTouch()"}}')
                         page.setblocking(False)
                         try:
                             page.recv(65536)
@@ -480,22 +507,6 @@ class _DeckPad:
             os.close(fd)
             if page:
                 page.close()
-
-    @staticmethod
-    def _connect(ws_url):
-        hostport, path = ws_url.split('://', 1)[1].split('/', 1)
-        host, port = hostport.rsplit(':', 1)
-        s = socket.create_connection((host, int(port)), timeout=5)
-        key = base64.b64encode(os.urandom(16)).decode()
-        s.sendall(f'GET /{path} HTTP/1.1\r\nHost: {hostport}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n'.encode())
-        head = b''
-        while b'\r\n\r\n' not in head:
-            d = s.recv(4096)
-            if not d:
-                raise OSError('closed')
-            head += d
-        s.settimeout(None)
-        return s
 
 DECKPAD = _DeckPad()
 
@@ -1012,7 +1023,7 @@ FRESH = "window.__trTask = null, window.__trBusy = null, window.__trPrompt = nul
 # Steam's question on the PC, with its details (EULAs, launch options), from a host with trsteam.py.
 PROMPTHOOK = "window.__trPromptHook?1:(window.__trPromptHook=1,window.addEventListener('tailremote-game-state',e=>{const d=e.detail||{};if(d.state==='prompt')window.__trPrompt=d}),2)"
 # Questions the Steam Deck answers in its own Remote Play dialogs; others show the PC's screen.
-VERSION = "1.23.2"
+VERSION = "1.24.0"
 NATIVE = ("ShowEula", "ShowLaunchOption", "SynchronizingCloud")
 # A question Steam on the PC is waiting on: fades after 7 s, as it lies over the top of the question.
 ASK = "(()=>{let b=document.getElementById('tr-ask');if(!b){b=document.createElement('div');b.id='tr-ask';b.style.cssText='position:fixed;left:50%%;top:14px;transform:translateX(-50%%);z-index:2147483647;background:rgba(14,20,27,.94);color:#fff;font:500 17px Motiva Sans,Arial,sans-serif;padding:12px 18px;border-radius:6px;max-width:84%%;text-align:center;pointer-events:none;box-shadow:0 4px 18px rgba(0,0,0,.5);border-left:4px solid #1a9fff';document.body.appendChild(b)}b.textContent=%s;b.style.transition='opacity .6s';b.style.opacity=1;clearTimeout(b.__t);b.__t=setTimeout(()=>{b.style.opacity=0},7000);return 1})()"
@@ -1472,6 +1483,7 @@ class _Host:
         self.mic, self.fitted, self.ups = None, "", 0
         self.app, self.ran, self.big, self.leave, self.back = "", False, False, False, ""
         self.known = self.shared = 0.0
+        self.busy = threading.RLock()  # several loops ask for the page and the helper at the same time
 
     def begin(self, picker=""):
         """A new stream is being opened."""
@@ -1481,6 +1493,10 @@ class _Host:
 
     def settle(self):
         """What the PC runs now, asked once for each stream."""
+        with self.busy:
+            self._settle()
+
+    def _settle(self):
         if self.known:
             return
         cfg = _host_cfg()
@@ -1495,14 +1511,17 @@ class _Host:
                 cfg = _save_host_cfg(steam=h["steam"], mac=cfg["mac"] or h["mac"])
                 _write_direct()
         d = cfg["direct"]
-        self.helper = trhelper.Helper(d["ip"], d["code"]) if d else trhelper.Helper(_host_dns())
-        if not self.helper.status():
-            self.helper = None
+        helper = trhelper.Helper(d["ip"], d["code"]) if d else trhelper.Helper(_host_dns())
+        self.helper = helper if helper.status() else None
         LOG.info("host: @HOST has TailRemote%s", f" with the helper {self.helper.info.get('helper')} (controllers: {self.helper.info.get('controllers') or 'none'})"
                  if self.helper else ", without the helper")
 
     def page(self, ws):
         """TailRemote's page with what the plugin needs in it."""
+        with self.busy:
+            self._page(ws)
+
+    def _page(self, ws):
         self.settle()
         lim = _limits()
         o = {"back": self.back or _picker_url(), "screen": _host_cfg().get("screen") or "same", "w": 1280, "h": 800, "limits": lim, "window": _host_cfg()["window"] is not False, "linux": bool(self.helper) and self.helper.info.get("platform") == "linux"}
@@ -1753,6 +1772,7 @@ class Plugin:
         LOG.info("ui: %s", str(msg)[:2000])
 
     async def pick(self, big_picture):
+        self._stop_connecting()
         LOG.info("pick: %s", "big picture" if big_picture else "desktop")
         for _ in range(50):
             p = _find(await asyncio.to_thread(_pages), False)
@@ -1788,6 +1808,7 @@ class Plugin:
                     await asyncio.to_thread(_eval, v["webSocketDebuggerUrl"], "(()=>{const s=document.getElementById('connectionSub');if(s){s.hidden=false;s.textContent=%s}})()" % json.dumps(asks))
                 if v and st.get("connected"):
                     if big:
+                        HOST.big = True  # already while it opens: leaving meanwhile closes it again
                         ok = bool(HOST.helper and await asyncio.to_thread(HOST.helper.bigpicture, True, await asyncio.to_thread(HOST.streamed, v["webSocketDebuggerUrl"])))
                         HOST.big = ok
                         LOG.info("pick: Big Picture through the helper: %s", ok)
@@ -1804,10 +1825,17 @@ class Plugin:
             except Exception as e:
                 LOG.info("deckpad: %s", e)
 
+    def _stop_connecting(self):
+        """A Connect still on its way is over: it must not act on the stream after it."""
+        if self._pad_task:
+            self._pad_task.cancel()
+            self._pad_task = None
+
     async def play(self, appid, art=None):
         """Start a Steam game on the PC through TailRemote, Remote Play style: a
         'Starting launch...' screen with the game's art covers the picker and the stream
         until the PC reports the game is running."""
+        self._stop_connecting()
         appid = str(appid)
         art = art if isinstance(art, dict) else {}
         me = self._play_id = getattr(self, "_play_id", 0) + 1  # a newer launch, or leaving, ends this one
@@ -1867,10 +1895,8 @@ class Plugin:
                         await asyncio.to_thread(_eval, target["webSocketDebuggerUrl"],
                             f"(document.getElementById('tr-launch') ? 1 : ({COVER})({cover})) && {MUTE}")
                     if v:
-                        await asyncio.to_thread(_eval, v["webSocketDebuggerUrl"], STEAMUI)
-                        await asyncio.to_thread(_eval, v["webSocketDebuggerUrl"], TASKHOOK)
-                        await asyncio.to_thread(_eval, v["webSocketDebuggerUrl"], PROMPTHOOK)
-                        await asyncio.to_thread(_eval, v["webSocketDebuggerUrl"], RESKIN)
+                        for js in (STEAMUI, TASKHOOK, PROMPTHOOK, RESKIN):
+                            await asyncio.to_thread(_eval, v["webSocketDebuggerUrl"], js)
                 except Exception as e:
                     LOG.info("play: cover %s", e)
             elif seen_any and time.monotonic() - last_seen > 12:
@@ -2218,7 +2244,7 @@ class Plugin:
         from the helper, and leaving the game ends the stream."""
         away = 0
         while True:
-            await asyncio.sleep(1)
+            await asyncio.sleep(1 if away < 10 else 3)  # no stream for a while: less often
             try:
                 if not HOST.known:
                     continue
@@ -2564,6 +2590,7 @@ class Plugin:
         if cmd in ("exit", "closeGame", "leave"):
             self._play_id = getattr(self, "_play_id", 0) + 1  # a launch still waiting is over
             self._prompt = self._prompt_state = None
+            self._stop_connecting()
         v = _find(await asyncio.to_thread(_pages), True)
         if not v:
             return False
@@ -2687,12 +2714,13 @@ class Plugin:
         self._rec_task = asyncio.get_running_loop().create_task(self._rec_loop())
         self._find_task = asyncio.get_running_loop().create_task(self._find_loop())
         self._help_task = asyncio.get_running_loop().create_task(self._helper_loop())
-        LOG.info("backend %s loaded; TailRemote ports %s; tailscale %s, @HOST online %s", VERSION, _candidate_ports(), _tailscale(), _host_online())
+        LOG.info("backend %s loaded; TailRemote ports %s; tailscale %s, @HOST online %s", VERSION, list(_candidate_ports()), _tailscale(), _host_online())
 
     async def _unload(self):
         for t in (getattr(self, "_rec_task", None), getattr(self, "_find_task", None), getattr(self, "_help_task", None)):
             if t:
                 t.cancel()
+        self._stop_connecting()
         DECK_JOURNAL.stop()
         HOST.close_link()
 
