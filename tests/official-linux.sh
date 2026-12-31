@@ -4,15 +4,22 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 [ -n "${OWN_BUS:-}" ] || OWN_BUS=1 exec dbus-run-session -- bash tests/official-linux.sh
-LATEST="${LATEST:-https://github.com/LewisOrton/tailremote/releases/latest/download}"
+REPO=https://github.com/LewisOrton/tailremote
 W=$(mktemp -d)
 sudo=(); [ "$(id -u)" = 0 ] || sudo=(sudo)
 deb="${TAILREMOTE_DEB:-}"
 if [ -z "$deb" ]; then
-  curl -fsSL -o "$W/sums" "$LATEST/SHA256SUMS.txt"
-  name=$(awk '$2 ~ /_amd64\.deb$/ {print $2}' "$W/sums")
+  # Not every release has a Linux package (2.6.1 is for macOS): the newest one that does.
+  name=
+  for tag in $(git ls-remote --tags --refs "$REPO" 'v*' | sed 's#.*/##' | grep -xE 'v[0-9]+\.[0-9]+\.[0-9]+' | sort -Vr | head -8); do
+    from="$REPO/releases/download/$tag"
+    curl -fsSL -o "$W/sums" "$from/SHA256SUMS.txt" || continue
+    name=$(awk '$2 ~ /_amd64\.deb$/ {print $2}' "$W/sums")
+    [ -z "$name" ] || break
+  done
+  [ -n "$name" ] || { echo "no release with a Linux package found"; exit 1; }
   deb="$W/$name"
-  curl -fsSL -o "$deb" "$LATEST/$name"
+  curl -fsSL -o "$deb" "$from/$name"
   (cd "$W" && grep " $name\$" sums | sha256sum -c --quiet)
 fi
 "${sudo[@]}" apt-get update -qq
