@@ -251,4 +251,10 @@ jobs:
 
           Details: [README](https://github.com/$GITHUB_REPOSITORY#readme).
           EOF
-          gh release create "$TAG" out/* --title "TailRemote for Steam Deck $TAG" --notes-file notes.md --verify-tag --latest
+          T="TailRemote for Steam Deck $TAG"
+          if gh release view "$TAG" >/dev/null 2>&1; then  # the tag was made with a release on GitHub's website
+            gh release upload "$TAG" out/* --clobber
+            gh release edit "$TAG" --title "$T" --notes-file notes.md --draft=false --latest
+          else
+            gh release create "$TAG" out/* --title "$T" --notes-file notes.md --verify-tag --latest
+          fi
