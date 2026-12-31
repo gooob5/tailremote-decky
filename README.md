@@ -76,6 +76,31 @@ Hold **View + Menu** to end a stream.
 
 To update, run the same line again or install from the same address.
 
+## With Moonlight instead
+
+If your PC runs [Sunshine](https://github.com/LizardByte/Sunshine), the same **Stream** button can use [Moonlight](https://moonlight-stream.org). It's a choice in the TailRemote menu, and you can change back at any time. **The helper is still needed on the PC**: it starts and closes the games.
+
+1. Open the TailRemote menu and choose **Moonlight** under **Streaming with**.
+2. Press **Install Moonlight** if it's shown. It comes from Flathub.
+3. Press **Pair**. Enter the PIN on Sunshine's own page on the PC; the menu shows the address.
+
+What the plugin sets for the Deck, unless you choose otherwise under **Picture**:
+
+| | |
+| --- | --- |
+| Picture | 1280x800, at 90 FPS on an OLED Deck and 60 on an LCD one |
+| Bandwidth | 30 Mb/s (40 at 90 FPS) at home, more for larger pictures, and 15 away from home |
+| Address | The PC's own on your home network when the Deck is there, which spares the detour through Tailscale's encryption. Else Tailscale's, with packets that fit into its own |
+| Delay | V-Sync and frame pacing off. If the picture is uneven, turn on **Even picture** |
+
+These are starting points, not measured on a Deck yet. Different from TailRemote:
+
+- You see the PC's screen while a game starts, instead of a launch screen.
+- Controllers go through Moonlight and Sunshine, as an Xbox or similar controller, not as a whole Steam Deck. Sunshine's settings decide which.
+- **The PC's screen**, **Only the game's window**, recordings and the volume above 100% are TailRemote's only.
+- Sunshine needs its **Desktop** entry, which is there from the start.
+- To end a stream, use the Deck's own Exit. View + Menu + L1 + R1 disconnects and leaves the game running.
+
 ## If something's wrong
 
 | | |
@@ -142,6 +167,7 @@ The helper listens on port 7446. Over Tailscale it answers only machines signed 
 pc/build.sh                               # the helper, needs Go
 npm ci && npm run build && ./package.sh   # out/TailRemote.zip
 python3 tests/test_backend.py
+python3 tests/test_moon.py
 (cd pc && go test ./...)
 ```
 
