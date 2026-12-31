@@ -35,7 +35,7 @@ const getStats = callable<[], Stats>("stats");
 const perfOverlay = callable<[boolean], boolean>("perf_overlay");
 const keepSkin = callable<[boolean], boolean>("keep_skin");
 const wakeHost = callable<[], { sent: boolean; online: boolean | null; error?: string }>("wake");
-const hostSettings = callable<[string, number], { name: string; label: string; mac: string; native: Record<string, string>; dns: string; chosen: boolean; steam: boolean | null }>("host");
+const hostSettings = callable<[string, number], { name: string; label: string; mac: string; native: Record<string, string>; dns: string; chosen: boolean; steam: boolean | null; engine?: Engine }>("host");
 const setHost = callable<[string, string], { ok: boolean; why?: string }>("set_host");
 const peekViewer = callable<[], any>("peek");
 const PERF = "tailremote.perf";
@@ -57,6 +57,25 @@ const promptState = callable<[string, string, string], boolean>("prompt_state");
 const promptAnswer = callable<[string, string, string], boolean>("prompt_answer");
 const sendPads = callable<[Pad[]], boolean>("pads");
 const padPlayers = callable<[string | null], string>("pad_players");
+// What streams: TailRemote's viewer, or Moonlight with Sunshine on the PC.
+type Engine = "tailremote" | "moonlight";
+type EngineState = { engine: Engine; installed: boolean; sunshine: boolean | null; paired: boolean | null; pin: string; running: string; smooth: boolean; oled: boolean; page: string };
+const engineState = callable<[Engine | null], EngineState>("engine");
+const prepareStream = callable<["game" | "desktop" | "big"], { ok: boolean; why: string }>("prepare");
+const moonInstall = callable<[], string>("moon_install");
+const moonPair = callable<[], { ok: boolean; why?: string; pin?: string; page?: string }>("moon_pair");
+const moonSmooth = callable<[boolean], boolean>("moon_smooth");
+let engine: Engine = "tailremote";
+// Before the library entry starts. With Moonlight that can take a while: a sleeping PC is woken first.
+async function prepare(kind: "game" | "desktop" | "big"): Promise<boolean> {
+  const slow = setTimeout(() => say(`Reaching ${host()}...`), 4000);
+  const r = await prepareStream(kind).catch((e) => ({ ok: false, why: `Couldn't get the stream ready: ${e}` })).finally(() => clearTimeout(slow));
+  if (!r.ok) {
+    log(`prepare: ${r.why}`);
+    say(fill(r.why).replace(/[.]$/, ""));
+  }
+  return r.ok;
+}
 const clearViewer = callable<[], boolean>("clear_viewer");
 const VOL = "tailremote.volume";
 const gain = () => Number(localStorage.getItem(VOL) ?? 150);
@@ -107,6 +126,7 @@ async function connect(bigPicture: boolean) {
   }
   if (st.page === "none" && (await clearViewer().catch(() => false))) await sleep(3500);
   if (st.page === "none") {
+    if (!(await prepare(bigPicture ? "big" : "desktop"))) return;
     clearTimeout(tidying);
     for (let i = 0; undressing && i < 50; i++) await sleep(100);
     await undress("no game this time");
@@ -371,7 +391,7 @@ const shortcutRunning = () => {
 // the PC's Steam stops a launch for a EULA or a launch option: the host sends the details,
 // the Deck shows Steam's own streaming dialog (streamingStore, as Remote Play does), and the
 // answer Steam's dialog would send to the streaming host is caught and sent to the PC instead.
-const TR_VERSION = "1.24.0";
+const TR_VERSION = "1.25.0";
 const SWRAP = ["AcceptStreamingEULA", "StreamingSetLaunchOption", "StreamingContinueStreamGame", "CancelStreamGame", "StreamingCancelStreamGame", "StreamingSetCloudConflictResolution"];
 // the PC's cloud-save times from Steam's action details: any number field named like local/remote time.
 function cloudTimes(d: any): { local: number; remote: number } | null {
@@ -601,6 +621,12 @@ async function play(appid: string) {
       st.page = "none";
     }
     if (st.page === "none" && (await clearViewer().catch(() => false))) await sleep(3500);
+    busy = Infinity; // waking the PC can take minutes: a second press doesn't start another
+    if (st.page === "none" && !(await prepare("game"))) {
+      setStreaming(false);
+      return;
+    }
+    busy = Date.now();
     const art = await gatherArt(appid, name);
     art.shortcut = ov?.app_type === 1073741824;
     art.target = hostTarget(appid) || "";
@@ -641,6 +667,10 @@ async function play(appid: string) {
       if (shortcutRunning() === true) resumeShortcut(); // back to TailRemote's launch screen
       else {
         // The stream was closed while the question was open.
+        if (!(await prepare("game"))) {
+          setStreaming(false);
+          return;
+        }
         await dress(appid, art, ov?.icon_hash || "", ov);
         await sleep(400);
         runShortcut();
@@ -989,12 +1019,100 @@ function ByHand({ onSaved }: { onSaved: () => void }) {
   );
 }
 
+const ENGINES = [
+  { data: "tailremote", label: "TailRemote" },
+  { data: "moonlight", label: "Moonlight (Sunshine on the PC)" },
+];
+function StreamWith({ streaming, onEngine }: { streaming: boolean; onEngine: (e: Engine) => void }) {
+  const [s, setS] = useState<EngineState | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [why, setWhy] = useState("");
+  const look = (to: Engine | null = null) =>
+    engineState(to)
+      .then((x) => {
+        engine = x.engine;
+        setS(x);
+        onEngine(x.engine);
+      })
+      .catch((e) => log(`engine: ${e}`));
+  useEffect(() => {
+    void look();
+  }, []);
+  const moon = s?.engine === "moonlight";
+  const waiting = !!moon && (!s.installed || !s.sunshine || !s.paired);
+  useEffect(() => {
+    if (!waiting) return;
+    const t = setInterval(look, 4000);
+    return () => clearInterval(t);
+  }, [waiting]);
+  if (!s) return null;
+  const install = async () => {
+    setBusy(true);
+    setWhy(await moonInstall().catch((e) => `Moonlight couldn't be installed: ${e}`));
+    setBusy(false);
+    await look();
+  };
+  const pair = async () => {
+    const r = await moonPair().catch(() => null);
+    if (!r?.ok) return say(fill(r?.why || "Couldn't start the pairing").replace(/[.]$/, ""));
+    setS({ ...s, pin: r.pin || "", page: r.page || s.page });
+    if (shortcutRunning() !== true) runShortcut(); // Moonlight's own pairing screen, with the same PIN
+  };
+  const text = !s.installed
+    ? "Moonlight isn't on this Deck yet"
+    : !s.sunshine
+      ? `Sunshine isn't answering on ${host()}`
+      : s.pin
+        ? `Enter the PIN ${s.pin} on ${host()}: open ${s.page} there and sign in to Sunshine`
+        : s.paired === false
+          ? `Sunshine on ${host()} doesn't know this Deck yet`
+          : "Ready. Games start through the helper on the PC, as before";
+  return (
+    <PanelSection title="Streaming with">
+      <PanelSectionRow>
+        <DropdownItem label="Program" disabled={streaming || busy} rgOptions={ENGINES} selectedOption={s.engine} onChange={(o: any) => void look(o.data)} />
+      </PanelSectionRow>
+      {moon && (
+        <PanelSectionRow>
+          <Field focusable description={why || text} />
+        </PanelSectionRow>
+      )}
+      {moon && !s.installed && (
+        <PanelSectionRow>
+          <ButtonItem layout="below" disabled={busy || !!s.running} onClick={install} description="From Flathub. You can close this menu; it carries on">
+            {busy || s.running ? "Installing Moonlight..." : "Install Moonlight"}
+          </ButtonItem>
+        </PanelSectionRow>
+      )}
+      {moon && s.installed && s.sunshine && s.paired === false && (
+        <PanelSectionRow>
+          <ButtonItem layout="below" onClick={pair}>{`Pair with ${host()}`}</ButtonItem>
+        </PanelSectionRow>
+      )}
+      {moon && (
+        <PanelSectionRow>
+          <ToggleField
+            label="Even picture"
+            description="V-Sync and frame pacing: smoother, with a little more delay. From the next stream on"
+            checked={s.smooth}
+            onChange={(on: boolean) => {
+              setS({ ...s, smooth: on });
+              moonSmooth(on).catch(() => say("Couldn't save the stream setting"));
+            }}
+          />
+        </PanelSectionRow>
+      )}
+    </PanelSection>
+  );
+}
+
 const auto = (unit: string, ...n: number[]) => [{ data: 0, label: "Automatic" }, ...n.map((d) => ({ data: d, label: `${d}${unit}` }))];
 const FPS = auto(" FPS", 60, 30);
+const MOON_FPS = auto(" FPS", 90, 60, 30);
 const BANDWIDTH = auto(" Mb/s", 50, 30, 20, 15, 10, 5, 3);
 const RESOLUTION = [{ data: 0, label: "Automatic" }, ...[["2560x1440", 1440], ["1920x1080", 1080], ["1280x800", 800], ["1280x720", 720], ["960x540", 540], ["640x360", 360]].map(([label, data]) => ({ data: data as number, label: label as string }))];
 
-function Picture({ streaming }: { streaming: boolean }) {
+function Picture({ streaming, moon }: { streaming: boolean; moon: boolean }) {
   const [v, setV] = useState<Limits | null>(null);
   const [screen, setScreen] = useState("same");
   const [perf, setPerf] = useState(perfOn());
@@ -1019,7 +1137,7 @@ function Picture({ streaming }: { streaming: boolean }) {
   );
   return (
     <PanelSection title="Picture">
-      {!streaming && (
+      {!streaming && !moon && (
         <PanelSectionRow>
           <DropdownItem
             label="The PC's screen"
@@ -1030,13 +1148,13 @@ function Picture({ streaming }: { streaming: boolean }) {
           />
         </PanelSectionRow>
       )}
-      {row("fps", "Frame rate limit", FPS, "Limits the game itself on Linux PCs with MangoHud")}
-      {row("mbps", "Bandwidth limit", BANDWIDTH)}
-      {row("height", "Resolution limit", RESOLUTION)}
+      {moon ? row("fps", "Frame rate", MOON_FPS, "Automatic: what this Deck's screen does") : row("fps", "Frame rate limit", FPS, "Limits the game itself on Linux PCs with MangoHud")}
+      {row("mbps", moon ? "Bandwidth" : "Bandwidth limit", BANDWIDTH, moon ? "Automatic: 30 to 40 Mb/s at home, 15 away" : undefined)}
+      {row("height", moon ? "Resolution" : "Resolution limit", RESOLUTION, moon ? "Automatic: this Deck's 1280x800. These count from the next stream" : undefined)}
       <PanelSectionRow>
         <ToggleField
           label="Show the stream's numbers"
-          description="In the corner while you play"
+          description={moon ? "Moonlight's own, from the next stream on" : "In the corner while you play"}
           checked={perf}
           onChange={(on: boolean) => {
             setPerf(on);
@@ -1050,7 +1168,7 @@ function Picture({ streaming }: { streaming: boolean }) {
 }
 
 // What most people never need.
-function Advanced({ streaming, onRecord, onHost }: { streaming: boolean; onRecord: (on: boolean) => void; onHost: () => void }) {
+function Advanced({ streaming, moon, onRecord, onHost }: { streaming: boolean; moon: boolean; onRecord: (on: boolean) => void; onHost: () => void }) {
   const [open, setOpen] = useState(false);
   const [byHand, setByHand] = useState(false);
   const [v, setV] = useState<Limits | null>(null);
@@ -1077,9 +1195,9 @@ function Advanced({ streaming, onRecord, onHost }: { streaming: boolean; onRecor
       <PanelSectionRow>
         <ToggleField label="Show advanced settings" checked={open} onChange={setOpen} />
       </PanelSectionRow>
-      {open && toggle("window", "Only the game's window", "For games that don't fill the PC's screen")}
+      {open && !moon && toggle("window", "Only the game's window", "For games that don't fill the PC's screen")}
       {open && toggle("mic", "This Deck's microphone", `Linux PCs: ${host()} uses it while you stream. Headphones keep the game's sound out of it`)}
-      {open && (
+      {open && !moon && (
         <PanelSectionRow>
           <ToggleField
             label="Record streams"
@@ -1237,6 +1355,8 @@ function Content() {
   const [stats, setStats] = useState<Stats>(null);
   const [rec, setRec] = useState(false);
   const [pcs, lookAgain] = useState(0);
+  const [eng, setEng] = useState<Engine>(engine);
+  const moon = eng === "moonlight";
   useEffect(() => {
     if (st.page !== "viewer") return;
     let live = true;
@@ -1264,9 +1384,9 @@ function Content() {
       {ready && (
         <PanelSection title={state}>
           {streaming && button("Disconnect", run("exit", `Disconnected from ${host()}`))}
-          {streaming && st.steam && button(`${host()} Steam menu`, run("guide", `Opened ${host()}'s Steam menu`))}
+          {streaming && !moon && st.steam && button(`${host()} Steam menu`, run("guide", `Opened ${host()}'s Steam menu`))}
           {streaming && st.steam && button(`Close ${host()} game`, run("closeHost", `Asked ${host()} to close the game`))}
-          {streaming && rec && (st.app || st.steam || st.gameRunning) &&
+          {streaming && !moon && rec && (st.app || st.steam || st.gameRunning) &&
             button("Mark a problem", () => markProblem("").then((ok) => say(ok ? "Marked. Keep playing." : "TailRemote isn't streaming")).catch(() => say("Couldn't mark it")), "Marks this moment in the recording")}
           {streaming && <Screens />}
           {!streaming && button(`Connect to ${host()}`, () => connect(false))}
@@ -1279,9 +1399,9 @@ function Content() {
           <PanelSectionRow>
             <SliderField
               label="Volume"
-              value={g}
+              value={moon ? Math.min(100, g) : g}
               min={0}
-              max={300}
+              max={moon ? 100 : 300}
               step={10}
               showValue
               onChange={(v: number) => {
@@ -1291,7 +1411,7 @@ function Content() {
               }}
             />
           </PanelSectionRow>
-          {streaming && (
+          {streaming && !moon && (
             <PanelSectionRow>
               <Field
                 focusable
@@ -1301,10 +1421,11 @@ function Content() {
           )}
         </PanelSection>
       )}
-      <Controllers />
-      <Picture streaming={streaming} />
+      {ready && <StreamWith streaming={st.page !== "none"} onEngine={setEng} />}
+      {!moon && <Controllers />}
+      <Picture streaming={streaming} moon={moon} />
       {ready && st.page === "none" && pc}
-      <Advanced streaming={streaming} onRecord={setRec} onHost={() => lookAgain((n) => n + 1)} />
+      <Advanced streaming={streaming} moon={moon} onRecord={setRec} onHost={() => lookAgain((n) => n + 1)} />
       {st.page !== "none" && <PanelSection>{button("Quit TailRemote", () => quitShortcut())}</PanelSection>}
     </>
   );
@@ -1337,7 +1458,10 @@ export default definePlugin(() => {
   for (const k of ["tailremote.playmode", "tailremote.modesReset1914", "tailremote.modesReset1916"]) localStorage.removeItem(k);
   const syncHost = () =>
     hostSettings(readLib().name || "", findShortcut())
-      .then(setHostSettings)
+      .then((x) => {
+        setHostSettings(x);
+        engine = x.engine || "tailremote";
+      })
       .catch((e) => log(`plugin: host settings ${e}`));
   void syncHost();
   const rp = guard("remote play", () => installRemotePlay((appid) => void play(appid), log), { refresh() {}, dispose() {}, diag: () => null });

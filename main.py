@@ -1,11 +1,11 @@
-import asyncio, base64, collections, concurrent.futures, fcntl, glob, json, os, shutil, socket, struct, subprocess, threading, time, urllib.request
+import asyncio, base64, collections, concurrent.futures, fcntl, glob, json, os, secrets, shutil, socket, struct, subprocess, threading, time, urllib.request
 import re
 import decky
 import logging, logging.handlers
 
 import sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "py_modules"))
-import trhelper
+import trhelper, trmoon
 LOG = logging.getLogger("tailremote-panel")
 try:
     _h = logging.handlers.RotatingFileHandler(os.path.join(decky.DECKY_PLUGIN_LOG_DIR, "tailremote-panel.log"), maxBytes=1_000_000, backupCount=5)
@@ -868,7 +868,7 @@ def _limits():
     """The saved stream limits (0 = Automatic), as TailRemote's viewer accepts them."""
     s = _host_cfg().get("stream")
     s = s if isinstance(s, dict) else {}
-    ok = {"fps": (30, 60), "mbps": range(1, 51), "height": (360, 540, 720, 800, 1080, 1440)}
+    ok = {"fps": (30, 60, 90) if _moon_on() else (30, 60), "mbps": range(1, 51), "height": (360, 540, 720, 800, 1080, 1440)}
     return {k: s[k] if type(s.get(k)) is int and s[k] in v else 0 for k, v in ok.items()}
 
 async def _send_limits(ws):
@@ -1023,7 +1023,7 @@ FRESH = "window.__trTask = null, window.__trBusy = null, window.__trPrompt = nul
 # Steam's question on the PC, with its details (EULAs, launch options), from a host with trsteam.py.
 PROMPTHOOK = "window.__trPromptHook?1:(window.__trPromptHook=1,window.addEventListener('tailremote-game-state',e=>{const d=e.detail||{};if(d.state==='prompt')window.__trPrompt=d}),2)"
 # Questions the Steam Deck answers in its own Remote Play dialogs; others show the PC's screen.
-VERSION = "1.24.0"
+VERSION = "1.25.0"
 NATIVE = ("ShowEula", "ShowLaunchOption", "SynchronizingCloud")
 # A question Steam on the PC is waiting on: fades after 7 s, as it lies over the top of the question.
 ASK = "(()=>{let b=document.getElementById('tr-ask');if(!b){b=document.createElement('div');b.id='tr-ask';b.style.cssText='position:fixed;left:50%%;top:14px;transform:translateX(-50%%);z-index:2147483647;background:rgba(14,20,27,.94);color:#fff;font:500 17px Motiva Sans,Arial,sans-serif;padding:12px 18px;border-radius:6px;max-width:84%%;text-align:center;pointer-events:none;box-shadow:0 4px 18px rgba(0,0,0,.5);border-left:4px solid #1a9fff';document.body.appendChild(b)}b.textContent=%s;b.style.transition='opacity .6s';b.style.opacity=1;clearTimeout(b.__t);b.__t=setTimeout(()=>{b.style.opacity=0},7000);return 1})()"
@@ -1118,7 +1118,8 @@ HOST_CFG = os.path.join(decky.DECKY_PLUGIN_SETTINGS_DIR, "host.json")
 # (None: not known). All three are filled in by the search below.
 # Games and controllers go through the helper that runs beside TailRemote on the PC.
 # direct: reached on the home network without Tailscale: {ip, port, code}. dns is then "direct:" and its name.
-HOST_DEFAULT = {"name": "", "label": "", "mac": "", "dns": "", "auto": False, "steam": None, "direct": None, "screen": "same", "window": True, "mic": False}
+HOST_DEFAULT = {"name": "", "label": "", "mac": "", "dns": "", "auto": False, "steam": None, "direct": None, "screen": "same", "window": True, "mic": False,
+                "engine": "tailremote", "smooth": False}  # engine: what streams, tailremote or moonlight
 
 def _host_cfg():
     try:
@@ -1606,6 +1607,40 @@ class _Host:
         return False, str(j.get("error") or code) if code else ""
 
 HOST = _Host()
+
+# ---------- Moonlight instead of TailRemote's viewer (trmoon.py) ----------
+MOON = trmoon.Runner(decky.DECKY_USER_HOME, f"/run/user/{os.getuid()}")
+
+def _moon_on():
+    return _host_cfg()["engine"] == "moonlight"
+
+def _has_moonlight():
+    try:
+        return _flatpak("info", trmoon.APP).returncode == 0
+    except Exception as e:
+        LOG.info("moonlight: flatpak %s", e)
+        return False
+
+def _moon_name():
+    """The address that always works: Tailscale's, or the home network's for a PC reached without it."""
+    d = _host_cfg()["direct"]
+    return d["ip"] if d else _host_dns()
+
+def _moon_find():
+    """Where Sunshine answers on the chosen PC now: (address, what it says, on this network), or None."""
+    if _host_cfg()["direct"]:
+        return trmoon.find(_moon_name(), lambda: "")
+    return trmoon.find(_moon_name(), lambda: trmoon.lan_address(_peer(_ts_status()[0])))
+
+def _moon_args(host, app, near):
+    cfg = _host_cfg()
+    return trmoon.stream_args(host, app, _limits(), near, trmoon.is_oled(), cfg["smooth"] is True, cfg.get("numbers") is True)
+
+def _moon_idle():
+    """What the library entry does when it's opened by itself: the PC's desktop, at the address that works everywhere."""
+    name = _moon_name() if _moon_on() else ""
+    MOON.write(_moon_args(name, trmoon.DESKTOP, trhelper.private_ip(name) and not name.startswith("100.")) if name else None)
+NO_SUNSHINE = "Sunshine isn't answering on @HOST. Is it running there, and does the PC's firewall let it through?"
 SHARING = {"off": "The screen @HOST shares is off. Switch it on, or choose another one in the question on @HOST.",
            "ask": "@HOST asks which screen to share. Choose one there, let it remember that, and press Share."}
 NO_HELPER = "Starting games on @HOST needs the TailRemote Deck Helper there, a small program beside TailRemote. The plugin's page has the one-line install."
@@ -1626,7 +1661,17 @@ def _picker_url():
 class Plugin:
     _volume, _pad_task = 150, None
     _prompt, _prompt_state, _prompt_at = None, None, 0.0
+    _moon_live = False  # Moonlight shows the PC
+    _moon_pairing = ""  # the PC that is being paired with
+    _moon_pin = ""      # the PIN of a pairing under way
     async def status(self):
+        pid, args = await asyncio.to_thread(MOON.running)
+        if pid:
+            on = self._moon_live and args[:1] == ["stream"]
+            out = {"page": "viewer" if on else "picker", "connected": on, "steam": HOST.big, "engine": "moonlight"}
+            if HOST.app:
+                out.update(app=HOST.app, gameRunning=HOST.ran)
+            return out
         pages = await asyncio.to_thread(_pages)
         v = _find(pages, True)
         if v:
@@ -1655,7 +1700,7 @@ class Plugin:
             SHORTCUT = int(shortcut)
         cfg = _host_cfg()
         return {"name": _host_name(), "label": host_label(), "mac": cfg["mac"], "native": cfg.get("native") or {}, "dns": cfg["dns"], "chosen": bool(cfg["name"]), "steam": cfg["steam"],
-                "direct": bool(cfg["direct"]), "screen": cfg.get("screen") or "same"}
+                "direct": bool(cfg["direct"]), "screen": cfg.get("screen") or "same", "engine": "moonlight" if _moon_on() else "tailremote"}
 
     async def find_hosts(self):
         """Look for PCs with TailRemote now, and settle on one if there's only one it can be."""
@@ -1673,6 +1718,7 @@ class Plugin:
         if h.get("code"):
             return {"ok": False, "code": True, "ip": h["ip"], "port": h["port"], "why": "That PC needs its code."}
         _use_host(h, False)
+        await asyncio.to_thread(_moon_idle)
         return {"ok": True}
 
     async def use_direct(self, code, ip="", port=0):
@@ -1689,6 +1735,7 @@ class Plugin:
         if not h:
             return {"ok": False, "why": "No TailRemote is answering there. Is Direct Network on, on the PC?"}
         _use_host(h, False)
+        await asyncio.to_thread(_moon_idle)
         return {"ok": True}
 
     async def screen_mode(self, value=None):
@@ -1765,6 +1812,7 @@ class Plugin:
             _save_host_cfg(name=name, dns=name if name.count(".") > 1 else "", label="", steam=None, auto=False, direct=None)
             _write_direct()
         _save_host_cfg(mac=mac)
+        await asyncio.to_thread(_moon_idle)
         LOG.info("host settings: name %s, wake address %s", name or "(from Steam)", "set" if mac else "learned")
         return {"ok": True}
 
@@ -1774,6 +1822,8 @@ class Plugin:
     async def pick(self, big_picture):
         self._stop_connecting()
         LOG.info("pick: %s", "big picture" if big_picture else "desktop")
+        if _moon_on():
+            return await self._moon_pick(bool(big_picture))
         for _ in range(50):
             p = _find(await asyncio.to_thread(_pages), False)
             if not p and _ == 49:
@@ -1849,6 +1899,8 @@ class Plugin:
             if not _choose_host(hosts):
                 return {"ok": False, "why": "Choose your PC first: press ..., then TailRemote, Your PC." if hosts else
                         "No PC with TailRemote found. Press ..., then TailRemote: Your PC says what's missing."}
+        if _moon_on():
+            return await self._moon_play(appid, art, me)
         if _host_cfg()["steam"] is False:
             await asyncio.to_thread(self._look_again)
             if _host_cfg()["steam"] is False:
@@ -2233,6 +2285,299 @@ class Plugin:
                     LOG.info("deckpad: %s", e)
         return {"ok": launched, "why": why}
 
+    # ---- Moonlight
+    async def engine(self, value=None):
+        """Read (no value) or choose what streams: tailremote or moonlight. With what Moonlight still needs."""
+        if value in ("tailremote", "moonlight"):
+            _save_host_cfg(engine=value)
+            LOG.info("engine: %s", value)
+            await asyncio.to_thread(_moon_idle)
+        on = _moon_on()
+        out = {"engine": "moonlight" if on else "tailremote", "installed": True, "sunshine": None, "paired": None, "pin": self._moon_pin,
+               "running": _setup_step, "smooth": _host_cfg()["smooth"] is True, "oled": trmoon.is_oled(), "page": ""}
+        if on:
+            out["installed"] = await asyncio.to_thread(_has_moonlight)
+            r = await asyncio.to_thread(_moon_find)
+            out["sunshine"] = bool(r)
+            if r:
+                out["paired"] = await asyncio.to_thread(trmoon.paired, decky.DECKY_USER_HOME, r[1]["id"])
+                out["page"] = f"https://{r[0]}:{trmoon.WEB_PORT}/pin"
+        return out
+
+    async def moon_smooth(self, on):
+        """Even pictures before the least delay, from the next stream on."""
+        _save_host_cfg(smooth=bool(on))
+        await asyncio.to_thread(_moon_idle)
+        return True
+
+    async def moon_install(self):
+        """Moonlight from Flathub. "" or what went wrong."""
+        global _setup_step
+        if _setup_step:
+            return "The set-up is already running."
+
+        def run():
+            _copy_client()
+            _flatpak("remote-add", "--user", "--if-not-exists", "flathub", FLATHUB, timeout=60)
+            return _flatpak("install", "--user", "-y", "--noninteractive", "flathub", trmoon.APP, timeout=1800)
+        _setup_step = "Installing Moonlight"
+        try:
+            r = await asyncio.to_thread(run)
+            if await asyncio.to_thread(_has_moonlight):
+                LOG.info("moonlight: installed")
+                return ""
+            LOG.info("moonlight: %s", (r.stderr or r.stdout)[-600:])
+        except Exception as e:
+            LOG.info("moonlight: install %s", e)
+        finally:
+            _setup_step = ""
+        return "Moonlight couldn't be installed. Check the Deck's internet connection and free space, then try again."
+
+    async def moon_pair(self):
+        """Gets Moonlight's own pairing ready, with a PIN: the library entry then shows it, and Sunshine's page takes it."""
+        r = await asyncio.to_thread(_moon_find)
+        if not r:
+            return {"ok": False, "why": NO_SUNSHINE}
+        self._moon_pin = "%04d" % secrets.randbelow(10000)
+        self._moon_pairing = r[1]["id"]
+        await asyncio.to_thread(MOON.write, ["pair", r[0], "--pin", self._moon_pin])
+        LOG.info("moonlight: pairing with @HOST")
+        return {"ok": True, "pin": self._moon_pin, "page": f"https://{r[0]}:{trmoon.WEB_PORT}/pin"}
+
+    async def prepare(self, kind="game"):
+        """Before the library entry is started. kind: game, desktop or big. With Moonlight: the PC is awake, Sunshine
+        answers and knows this Deck, and the launcher has the address that's best right now."""
+        if not _moon_on():
+            await asyncio.to_thread(MOON.write, None)
+            return {"ok": True, "why": ""}
+        no = lambda why: {"ok": False, "why": why}
+        if not await asyncio.to_thread(_has_moonlight):
+            return no("Moonlight isn't installed yet: press ..., then TailRemote, Streaming with.")
+        if not _host_dns() and not _host_cfg()["name"]:
+            r = await asyncio.to_thread(_find_hosts)
+            if not _choose_host(r["hosts"]):
+                return no("Choose your PC first: press ..., then TailRemote, Your PC.")
+        r = await asyncio.to_thread(_moon_find)
+        if not r:
+            woke = await self._wake_if_needed("")
+            if woke is False:
+                return no("@HOST is asleep or off, and didn't wake")
+            end = time.monotonic() + (90 if woke else 5)  # after a start, Sunshine comes up with the desktop
+            while not r and time.monotonic() < end:
+                await asyncio.sleep(1)
+                r = await asyncio.to_thread(_moon_find)
+        if not r:
+            return no(NO_SUNSHINE)
+        host, says, near = r
+        if await asyncio.to_thread(trmoon.paired, decky.DECKY_USER_HOME, says["id"]) is False:
+            return no("Moonlight isn't paired with @HOST yet: press ..., then TailRemote, Streaming with.")
+        helper = await asyncio.to_thread(self._helper_now)
+        if kind == "game" and not helper:
+            return no(NO_HELPER)
+        HOST.begin()
+        HOST.helper, self._moon_live = helper, False
+        args = _moon_args(host, trmoon.BIG if kind == "big" and not helper else trmoon.DESKTOP, near)
+        await asyncio.to_thread(MOON.write, args)
+        LOG.info("moonlight: ready, %s: %s", "on the home network" if near else "over Tailscale or the internet", " ".join(args[3:]))
+        return {"ok": True, "why": ""}
+
+    async def _moon_connected(self, me, wait=60):
+        """"" once Moonlight shows the PC, else why not."""
+        t0, seen = time.monotonic(), False
+        while time.monotonic() - t0 < wait:
+            if me != self._play_id:
+                return "left"
+            pid, args = await asyncio.to_thread(MOON.running)
+            if pid and args[:1] == ["stream"]:
+                seen = True
+                if await self._moon_up():
+                    return ""
+            elif seen:
+                return "Moonlight closed before it was connected."
+            elif time.monotonic() - t0 > 30:
+                return "Moonlight never opened."
+            await asyncio.sleep(0.3)
+        return "Moonlight couldn't connect to Sunshine on @HOST."
+
+    async def _moon_up(self):
+        """Whether Moonlight shows the PC; the first time, what goes with a stream."""
+        if self._moon_live:
+            return True
+        if not await asyncio.to_thread(MOON.streaming):
+            return False
+        if not self._moon_live:
+            self._moon_live = True
+            LOG.info("moonlight: connected")
+            if not HOST.helper:  # the library entry was opened by itself, or the plugin was loaded again
+                HOST.helper = await asyncio.to_thread(self._helper_now)
+            if HOST.helper:
+                # No controller goes over it: it tells the PC that the Deck is here (full speed, no screen lock).
+                HOST.open_link()
+            await asyncio.to_thread(self._moon_volume)
+        return True
+
+    def _moon_volume(self):
+        try:
+            return trmoon.volume(self._volume, _run_env())
+        except Exception as e:
+            LOG.info("volume: %s", e)
+            return 0
+
+    async def _moon_play(self, appid, art, me):
+        """A game with Moonlight: Sunshine sends the PC's screen, and the helper starts the game there as soon as
+        Sunshine's controller is connected."""
+        name = art.get("name") or "The game"
+        self._prompt = self._prompt_state = None
+
+        async def fail(why):
+            LOG.info("play: %s", why)
+            if me == self._play_id:
+                await self.command("exit")
+            return {"ok": False, "why": why}
+        why = await self._moon_connected(me)
+        if why == "left":
+            return {"ok": False, "why": "left"}
+        if why:
+            return await fail(why)
+        h = HOST.helper
+        if not h:
+            return await fail(NO_HELPER)
+        app = _launch_id(appid, art)
+        fps = trmoon.settings(_limits(), True, trmoon.is_oled())[2]
+        code, j = await asyncio.to_thread(h.launch, app, bool(art.get("force")), fps)
+        if me != self._play_id:
+            return {"ok": False, "why": "left"}
+        if code == 409 and j.get("error") == "busy":
+            return {"ok": False, "why": "busy", "running": str((j.get("game") or {}).get("running") or "")}
+        if code != 200:
+            return await fail(str(j.get("error") or f"{name} couldn't be started on @HOST."))
+        HOST.app, HOST.ran = app, False
+        LOG.info("play: asked @HOST to start app %s", app)
+        asked, quiet, was, away = None, time.monotonic(), None, 0
+        while True:
+            await asyncio.sleep(0.7)
+            if me != self._play_id:
+                return {"ok": False, "why": "left"}
+            # The PC's screen is in the picture, so what Steam does there is seen; only its end matters here.
+            away = 0 if (await asyncio.to_thread(MOON.running))[0] else away + 1
+            if away > 2:
+                return await fail("Moonlight closed while the game was starting.")
+            g = await asyncio.to_thread(h.game) or {}
+            now = time.monotonic()
+            if g.get("app") == app:
+                step = g.get("step") if isinstance(g.get("step"), dict) else {}
+                state = (g.get("state"), g.get("done"), step.get("task"), step.get("waiting"))
+                if state != was:
+                    was, quiet = state, now
+                    LOG.info("play: @HOST: %s %s", g.get("state"), step.get("task") or "")
+                if g.get("state") == "running":
+                    HOST.ran = True
+                    if g.get("onScreen") is not False:
+                        self._prompt = None
+                        LOG.info("play: @HOST says the game is running")
+                        return {"ok": True, "why": "game running"}
+                if step.get("task") == "Cancelled":
+                    await self.command("exit")
+                    return {"ok": False, "why": "cancelled"}
+                if step.get("task") == "Failed":
+                    return await fail("launch failed on @HOST")
+                if g.get("state") in ("not-started", "ended"):
+                    return await fail(f"{name} never started on @HOST")
+                p = g.get("prompt") if isinstance(g.get("prompt"), dict) else None
+                if p and step.get("waiting") and p.get("request") in NATIVE:
+                    key = "%s:%s" % (p.get("actionId"), p["request"])
+                    if key != asked:
+                        asked = key
+                        self._prompt, self._prompt_state = dict(p, key=key, name=name), "pending"
+                        LOG.info("play: Steam on @HOST asks %s; showing the Deck's own dialog", p["request"])
+                elif self._prompt and not step.get("waiting"):
+                    self._prompt = self._prompt_state = None
+                if step.get("waiting") or g.get("state") in ("shaders", "downloading", "not-installed", "closing-other"):
+                    quiet = max(quiet, now - 60)  # these take as long as they take
+            if now - quiet > 180:
+                return await fail(f"{name} didn't start on @HOST in time")
+
+    async def _moon_pick(self, big):
+        """Connect: the PC's desktop, or Big Picture."""
+        me = self._play_id = getattr(self, "_play_id", 0) + 1
+
+        async def then():
+            why = await self._moon_connected(me)
+            if why:
+                LOG.info("pick: %s", why)
+            elif big:
+                HOST.big = True
+                if HOST.helper:
+                    LOG.info("pick: Big Picture through the helper: %s", await asyncio.to_thread(HOST.helper.bigpicture, True))
+        self._pad_task = asyncio.create_task(then())
+        for _ in range(60):
+            if (await asyncio.to_thread(MOON.running))[0]:
+                return True
+            await asyncio.sleep(0.5)
+        return False
+
+    async def _moon_command(self, cmd):
+        """What the Deck's menus ask of a stream, with Moonlight."""
+        if cmd == "guide":
+            return False
+        ok = True
+        if cmd in ("closeGame", "closeHost") or cmd == "leave" and HOST.big:
+            ok = bool(HOST.helper and (HOST.app or HOST.big) and await asyncio.to_thread(HOST.helper.close, cmd == "closeHost"))
+            LOG.info("command %s: %s", cmd, ok)
+        if cmd == "closeHost":
+            HOST.app = ""
+            return ok
+        if cmd != "exit" and HOST.big and HOST.helper:
+            await asyncio.to_thread(HOST.helper.bigpicture, False)
+        HOST.app, HOST.big, self._moon_live = "", False, False
+        HOST.close_link()
+        await asyncio.to_thread(MOON.stop)
+        await asyncio.to_thread(_moon_idle)
+        return True
+
+    async def _moon_loop(self):
+        """While Moonlight runs: a game that ends on the PC ends the stream, and a finished pairing closes Moonlight."""
+        was = False
+        while True:
+            await asyncio.sleep(1 if was else 3)
+            try:
+                pid, args = await asyncio.to_thread(MOON.running)
+                if not pid:
+                    if was:
+                        was = False
+                        LOG.info("moonlight: closed")
+                        if HOST.big and HOST.helper:
+                            await asyncio.to_thread(HOST.helper.bigpicture, False)
+                        if self._moon_live:
+                            HOST.app, HOST.big, self._moon_live = "", False, False
+                            HOST.close_link()
+                        if self._moon_pin:
+                            self._moon_pin = ""
+                            await asyncio.to_thread(_moon_idle)
+                    continue
+                was = True
+                if args[:1] == ["pair"]:
+                    if self._moon_pairing and await asyncio.to_thread(trmoon.paired, decky.DECKY_USER_HOME, self._moon_pairing):
+                        LOG.info("moonlight: paired with @HOST")
+                        await asyncio.sleep(1)  # it writes its settings
+                        await asyncio.to_thread(MOON.stop)
+                    continue
+                if not await self._moon_up():
+                    continue
+                await asyncio.to_thread(HOST.extras, "")  # the Deck's microphone
+                if HOST.app and HOST.helper:
+                    g = await asyncio.to_thread(HOST.helper.game)
+                    if HOST.app and g and g.get("app") == HOST.app:
+                        if g.get("state") == "running":
+                            HOST.ran = True
+                        elif g.get("state") == "ended" and HOST.ran:
+                            LOG.info("moonlight: the game ended on @HOST")
+                            await self.command("exit")
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                LOG.info("moonlight: %s", e)
+
     def _look_again(self):
         """The helper may have been installed since the last look."""
         HOST.known = 0.0
@@ -2379,6 +2724,10 @@ class Plugin:
             return None
 
     async def perf_overlay(self, on):
+        if _moon_on():  # Moonlight's own numbers, from the next stream on
+            _save_host_cfg(numbers=bool(on))
+            await asyncio.to_thread(_moon_idle)
+            return bool(on)
         v = _find(await asyncio.to_thread(_pages), True)
         if not v:
             return False
@@ -2428,6 +2777,8 @@ class Plugin:
             self._volume = max(0, min(300, int(float(volume))))
         except Exception:
             return "bad volume"
+        if self._moon_live:
+            return "volume %s%% on %s audio stream(s)" % (min(100, self._volume), await asyncio.to_thread(self._moon_volume))
         v = _find(await asyncio.to_thread(_pages), True)
         if not v:
             return "not streaming"
@@ -2441,8 +2792,10 @@ class Plugin:
         Bandwidth changes a running stream at once, the others count from the next one."""
         if isinstance(value, dict):
             _save_host_cfg(stream={**_limits(), **{k: value[k] for k in ("fps", "mbps", "height") if k in value}})
-            if "fps" in value and HOST.app and HOST.helper:
+            if "fps" in value and HOST.app and HOST.helper and not self._moon_live:
                 await asyncio.to_thread(HOST.helper.frames, _limits()["fps"])
+            if _moon_on():
+                await asyncio.to_thread(_moon_idle)
             v = _find(await asyncio.to_thread(_pages), True)
             if v:
                 try:
@@ -2591,6 +2944,8 @@ class Plugin:
             self._play_id = getattr(self, "_play_id", 0) + 1  # a launch still waiting is over
             self._prompt = self._prompt_state = None
             self._stop_connecting()
+        if (await asyncio.to_thread(MOON.running))[0]:
+            return await self._moon_command(cmd)
         v = _find(await asyncio.to_thread(_pages), True)
         if not v:
             return False
@@ -2714,10 +3069,11 @@ class Plugin:
         self._rec_task = asyncio.get_running_loop().create_task(self._rec_loop())
         self._find_task = asyncio.get_running_loop().create_task(self._find_loop())
         self._help_task = asyncio.get_running_loop().create_task(self._helper_loop())
+        self._moon_task = asyncio.get_running_loop().create_task(self._moon_loop())
         LOG.info("backend %s loaded; TailRemote ports %s; tailscale %s, @HOST online %s", VERSION, list(_candidate_ports()), _tailscale(), _host_online())
 
     async def _unload(self):
-        for t in (getattr(self, "_rec_task", None), getattr(self, "_find_task", None), getattr(self, "_help_task", None)):
+        for t in (getattr(self, "_rec_task", None), getattr(self, "_find_task", None), getattr(self, "_help_task", None), getattr(self, "_moon_task", None)):
             if t:
                 t.cancel()
         self._stop_connecting()

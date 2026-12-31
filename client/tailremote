@@ -1,4 +1,16 @@
 #!/bin/bash
+# Moonlight, when the plugin is set to it: its arguments are in this file, one a line. The copy says that it runs.
+ARGS="$HOME/.config/tailremote/moonlight.args"
+if [ -s "$ARGS" ]; then
+  NOW="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/tailremote-moonlight.args"; OUT="$HOME/.local/state/tailremote/moonlight.log"
+  mkdir -p "$(dirname "$OUT")"; : > "$OUT"; cp "$ARGS" "$NOW"; mapfile -t A < "$NOW"
+  trap 'rm -f "$NOW"' EXIT
+  trap 'kill "$ML" 2>/dev/null' TERM INT
+  flatpak run --command=moonlight com.moonlight_stream.Moonlight "${A[@]}" >> "$OUT" 2>&1 & ML=$!
+  wait "$ML"; RC=$?
+  while kill -0 "$ML" 2>/dev/null; do wait "$ML"; RC=$?; done
+  exit "$RC"
+fi
 # stale-viewer: end a viewer left over from a crash (its browser can hang on SIGTERM), so this launch starts its own
 P_="$HOME/.var/app/com.google.Chrome/tailremote-profile"; M='--user-data-dir=[^ ]*tailremote-profile'
 if pgrep -f -- "$M" >/dev/null; then pkill -f -- "$M"; sleep 2; pkill -9 -f -- "$M"; for i in $(seq 10); do pgrep -f -- "$M" >/dev/null || break; sleep 0.3; done; rm -f "$P_"/Singleton{Lock,Socket,Cookie}; fi
