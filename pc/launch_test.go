@@ -316,3 +316,48 @@ func TestLimitOfTheNextGame(t *testing.T) {
 		t.Fatal("the limit stayed after the last game")
 	}
 }
+
+func TestShaderProgress(t *testing.T) {
+	if n, ok := shaderLog("10", "[2026-12-18 22:14:48] Still replaying 10 (73%, 26975/36488)."); !ok || n != 73 {
+		t.Fatal(n, ok)
+	}
+	for _, l := range []string{"Still replaying 11 (73%, 1/2).", "Still replaying 10 (999%, 1/2).", "Still replaying 10"} {
+		if _, ok := shaderLog("10", l); ok {
+			t.Fatal(l)
+		}
+	}
+	ui.says("null") // Steam's interface has no number: its log does
+	d, s, says := launching(t)
+	p := filepath.Join(d.dir, "logs", "shader_log.txt")
+	_ = os.WriteFile(p, []byte("Still replaying 10 (99%, 99/100).\n"), 0o600)
+	replay := func(l string) {
+		f, _ := os.OpenFile(p, os.O_APPEND|os.O_WRONLY, 0)
+		_, _ = f.WriteString(l + "\n")
+		f.Close()
+	}
+	if err := s.launch("10", false); err != nil {
+		t.Fatal(err)
+	}
+	pct := func(want any) func() bool { return func() bool { return s.state()["pct"] == want } }
+	says(`changed task to ProcessingShaderCache with ""`)
+	soon(t, "shaders", func() bool { return s.state()["state"] == "shaders" })
+	if s.state()["pct"] != nil {
+		t.Fatal("an earlier run's number: ", s.state())
+	}
+	replay("Still replaying 10 (20%, 20/100).")
+	soon(t, "the log's number", pct(20))
+	ui.says("41")
+	soon(t, "the interface's number", pct(41))
+	ui.says("38")
+	replay("Still replaying 10 (60%, 60/100).") // the interface goes first once it counts
+	soon(t, "another look", func() bool { return ui.has("ProcessingShaderCache") })
+	time.Sleep(2 * s.poll)
+	if !pct(41)() {
+		t.Fatal(s.state())
+	}
+	ui.says("2")
+	soon(t, "another round", pct(2))
+	says(`changed task to Completed with ""`)
+	soon(t, "launching", func() bool { st := s.state(); return st["state"] == "launching" && st["pct"] == nil })
+	s.close(true)
+}

@@ -178,6 +178,11 @@ try{o.running=(SteamUIStore.RunningApps||[]).some(r=>String(r.appid)===String(a)
 try{const m=downloadsStore.m_DownloadOverview,v=m&&(m.get?m.get('0'):m['0']);if(v&&String(v.update_appid)===String(a)){o.dl={};for(const k in v)if(/^update_/.test(k)&&['string','number','boolean'].includes(typeof v[k]))o.dl[k.slice(7)]=v[k]}}catch(e){}
 return o}`
 
+// How much of the shader step is done, in percent; null when Steam doesn't say.
+const jsShaders = `async a=>{const x=((await SteamClient.Apps.GetActiveGameActions())||[]).find(v=>Object.values(v||{}).some(y=>String(y)===String(a)));
+if(!x||x.strTaskName!=='ProcessingShaderCache')return null;const d=parseFloat(x.strNumDone),t=parseFloat(x.strNumTotal);
+if(t>0&&d>=0)return Math.min(100,Math.floor(d*100/t));const m=/(\d+)(?:\.\d+)?\s*%/.exec(x.strTaskDetails||'');return m?Math.min(100,+m[1]):null}`
+
 // The launch of that game Steam is busy with: cancel it, or go on without the shaders.
 const jsAction = `async(a,skip)=>{const A=SteamClient.Apps,x=((await A.GetActiveGameActions())||[]).find(v=>Object.values(v||{}).some(y=>String(y)===String(a)));
 const id=x&&Object.keys(x).find(k=>/action/i.test(k)&&typeof x[k]==='number');if(!id)return false;
