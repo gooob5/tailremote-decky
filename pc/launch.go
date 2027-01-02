@@ -96,6 +96,40 @@ func (t *tail) lines() []string {
 	return l[:len(l)-1]
 }
 
+// How far Steam is with a game's shaders. Its interface counts them as they go; logs/shader_log.txt also says it
+// about every ten seconds, for a Steam without its debugging port:
+//
+//	[2026-12-18 22:14:48] Still replaying 10 (73%, 26975/36488).
+var shaderLine = regexp.MustCompile(`Still replaying (\d+) \((\d+)%`)
+
+func shaderLog(app, l string) (int, bool) {
+	m := shaderLine.FindStringSubmatch(l)
+	if m == nil || m[1] != app {
+		return 0, false
+	}
+	n, err := strconv.Atoi(m[2])
+	return n, err == nil && n <= 100
+}
+
+func shaderCount(app string) (int, bool) {
+	r, err := steamCall(jsShaders, clientID(app))
+	var n *float64
+	if err != nil || json.Unmarshal(r, &n) != nil || n == nil || *n < 0 || *n > 100 {
+		return 0, false
+	}
+	return int(*n), true
+}
+
+// Steam finds more shaders while it works, so its own number drops by a little now and then: that isn't shown.
+// A big drop is another round.
+func (s *steam) setShaders(gen, pct int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.gen == gen && (pct > s.shaders || pct < s.shaders-15) {
+		s.shaders = pct
+	}
+}
+
 func (s *steam) logTail() *tail {
 	return newTail(filepath.Join(s.os.root(), "logs", "console_log.txt"))
 }
@@ -129,6 +163,7 @@ func (s *steam) follow(app string, gen int, log1 *tail) {
 	quiet, waiting, looked := time.Now(), time.Time{}, time.Time{}
 	var up time.Time
 	described, locked, overlay := false, false, false
+	log2, counted := newTail(filepath.Join(s.os.root(), "logs", "shader_log.txt")), false
 	giveUp := func(why string, state bool) {
 		log.Printf("launch of %s: %s", app, why)
 		if !t.over() {
@@ -156,19 +191,24 @@ func (s *steam) follow(app string, gen int, log1 *tail) {
 			}
 		}
 		if changed {
-			quiet, described = time.Now(), false
+			quiet, described, counted = time.Now(), false, false
 			if waiting = (time.Time{}); t.Waiting {
 				waiting = time.Now()
 			}
 			s.mu.Lock()
 			if s.gen == gen {
 				c := t
-				s.step, s.prompt = &c, nil
+				s.step, s.prompt, s.shaders = &c, nil, -1
 			}
 			s.mu.Unlock()
 			if t.over() {
 				giveUp(strings.ToLower(t.Name), false)
 				return
+			}
+		}
+		for _, l := range log2.lines() {
+			if n, ok := shaderLog(client, l); ok && t.Name == shaderStep && !counted {
+				s.setShaders(gen, n)
 			}
 		}
 		// Steam settles its own quick checks at once; a question still open after a second is the user's.
@@ -213,6 +253,9 @@ func (s *steam) follow(app string, gen int, log1 *tail) {
 		var view json.RawMessage
 		if t.Name != shaderStep {
 			view, _ = steamCall(jsStatus, clientID(app))
+		} else if n, ok := shaderCount(app); ok {
+			counted = true
+			s.setShaders(gen, n)
 		}
 		if lk := s.os.locked(); lk != locked {
 			locked = lk

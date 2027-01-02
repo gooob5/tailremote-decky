@@ -108,6 +108,8 @@ if chrome:
             M._eval(ws, f"trPanel.game('10',{json.dumps(g)}),1")
             x = M._eval(ws, M.STATUS) or {}
             check("Steam's steps and questions reach it", (x["task"] or {}).get("task") == "ShowEula" and (x["prompt"] or {}).get("actionId") == "3" and (x["steam"] or {}).get("ds") == 1 and (x["gs2"] or {}).get("state") == "shaders", x)
+            M._eval(ws, "trPanel.game('10',{state:'shaders',pct:7}),trPanel.game('10',{state:'shaders',pct:42}),1")
+            check("and how far the shaders are", ((M._eval(ws, M.STATUS) or {}).get("gs2") or {}).get("pct") == 42)
             M._eval(ws, "document.getElementById('tr-skip').click(),1")
             check("shaders can be skipped", M._eval(ws, "trPanel.game('10',{state:'launching'})") == 2 and not M._eval(ws, "!!document.getElementById('tr-skip')"))
             M._eval(ws, "trPanel.game('10',{state:'running',onScreen:false}),1")

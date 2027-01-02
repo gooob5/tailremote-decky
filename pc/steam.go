@@ -46,6 +46,7 @@ type steam struct {
 	ours     string // the running game, when the Deck started it
 	note     string // the file that remembers it
 	step     *step
+	shaders  int // percent done in the shader step, -1: not known
 	prompt   json.RawMessage
 	view     json.RawMessage
 	onScreen bool
@@ -213,7 +214,7 @@ func (s *steam) state() map[string]any {
 	if app != "" && sameApp(now, app) {
 		s.started = true
 	}
-	started, failed, step, screen := s.started, s.failed, s.step, s.screen
+	started, failed, step, screen, shaders := s.started, s.failed, s.step, s.screen, s.shaders
 	r := map[string]any{"running": now, "app": app}
 	if app != "" {
 		r["onScreen"] = s.onScreen
@@ -252,6 +253,9 @@ func (s *steam) state() map[string]any {
 		r["state"] = "not-started"
 	case step != nil && step.Name == shaderStep:
 		r["state"] = "shaders"
+		if shaders >= 0 {
+			r["pct"] = shaders
+		}
 	case id>>32 != 0:
 		r["state"] = "launching"
 	default:

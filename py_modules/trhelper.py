@@ -486,8 +486,8 @@ window.trPanel={official:true,send:()=>false,exit:async()=>{await Promise.race([
  status:()=>({connected:up(),steam:S.steam,path:location.pathname,app:S.app,gameRunning:S.running,gameState:S.game,screen:screenSays}),
  // From the plugin: what the helper on the PC says about the game.
  game:(app,g)=>{S.app=app||'';if(!g)return 1;const st=g.state;S.running=st==='running'&&g.onScreen!==false;win=g.window||null;cut();if(S.running)S.game=null;
-  tell('task',g.step);tell('prompt',g.prompt);const v2=g.steam?JSON.stringify(g.steam):'';if(v2&&v2!==S.steamSays){S.steamSays=v2;say({...g.steam,state:'steam'})}skip(st==='shaders');const d=JSON.stringify([st,g.done,g.total]);
-  if(d!==S.last){S.last=d;if(['downloading','not-installed','launching','busy','shaders','not-started'].includes(st)){S.game={state:st,done:g.done,total:g.total,running:g.running};say(S.game)}}if(S.skip){S.skip=false;return 2}return 1},setGain:boost,
+  tell('task',g.step);tell('prompt',g.prompt);const v2=g.steam?JSON.stringify(g.steam):'';if(v2&&v2!==S.steamSays){S.steamSays=v2;say({...g.steam,state:'steam'})}skip(st==='shaders');const d=JSON.stringify([st,g.done,g.total,g.pct]);
+  if(d!==S.last){S.last=d;if(['downloading','not-installed','launching','busy','shaders','not-started'].includes(st)){S.game={state:st,done:g.done,total:g.total,pct:g.pct,running:g.running};say(S.game)}}if(S.skip){S.skip=false;return 2}return 1},setGain:boost,
  big:on=>{S.steam=!!on;cut();return 1}};
 return 2})(%s)"""
 
