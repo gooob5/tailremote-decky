@@ -28,10 +28,15 @@ jobs:
           npm ci
           npx tsc --noEmit
           npm run build
+          # A release whose files disagree about its version is refused by the plugin's own updates.
+          v=$(node -p 'require("./package.json").version')
+          grep -qF "VERSION = \"$v\"" main.py
+          grep -qF "TR_VERSION = \"$v\"" src/index.tsx
       - name: Test the plugin
         run: |
           python3 -m py_compile main.py py_modules/*.py client/*.py
           python3 tests/test_backend.py
+          python3 tests/test_update.py
           python3 tests/test_mode.py
           python3 tests/test_permit.py
           python3 tests/test_profiles.py

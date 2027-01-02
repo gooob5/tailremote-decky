@@ -74,7 +74,9 @@ The TailRemote menu also opens the PC's desktop or Big Picture, limits the strea
 
 Hold **View + Menu** to end a stream.
 
-To update, run the same line again or install from the same address.
+The plugin updates itself: it looks for a new release every few hours and installs it when no game or stream is running. **Updates** in its menu turns that off, or looks at once. Versions before 1.25.0 can't yet: run the same line again or install from the same address, once.
+
+The helper on the PC and TailRemote itself aren't updated by this.
 
 ## If something's wrong
 
