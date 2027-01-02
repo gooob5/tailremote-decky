@@ -1,6 +1,7 @@
 import { ButtonItem, ConfirmModal, DialogBody, DialogButton, DialogHeader, DropdownItem, Focusable, ModalRoot, Field, Navigation, PanelSection, PanelSectionRow, SliderField, TextField, ToggleField, findSP, showModal, staticClasses } from "@decky/ui";
 import { callable, definePlugin, toaster } from "@decky/api";
 import { fill, host, hostTarget, installRemotePlay, onlyOnHost, readLib, setHostSettings, setStreaming, streamsFromHost, target, testPicks } from "./remoteplay";
+import { Update, install, keepUpdated, updateAuto, updateLook } from "./update";
 import { useEffect, useState } from "react";
 
 declare const SteamClient: any;
@@ -371,7 +372,7 @@ const shortcutRunning = () => {
 // the PC's Steam stops a launch for a EULA or a launch option: the host sends the details,
 // the Deck shows Steam's own streaming dialog (streamingStore, as Remote Play does), and the
 // answer Steam's dialog would send to the streaming host is caught and sent to the PC instead.
-const TR_VERSION = "1.24.0";
+const TR_VERSION = "1.25.0";
 const SWRAP = ["AcceptStreamingEULA", "StreamingSetLaunchOption", "StreamingContinueStreamGame", "CancelStreamGame", "StreamingCancelStreamGame", "StreamingSetCloudConflictResolution"];
 // the PC's cloud-save times from Steam's action details: any number field named like local/remote time.
 function cloudTimes(d: any): { local: number; remote: number } | null {
@@ -1049,6 +1050,53 @@ function Picture({ streaming }: { streaming: boolean }) {
   );
 }
 
+// The plugin's own updates. One by hand doesn't wait for the Deck to be idle, but never ends a stream.
+function Updates({ streaming }: { streaming: boolean }) {
+  const [u, setU] = useState<Update | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [text, setText] = useState("");
+  useEffect(() => {
+    updateLook(false).then(setU).catch(() => {});
+  }, []);
+  if (!u) return null;
+  const now = async () => {
+    setBusy(true);
+    setText("Looking for an update...");
+    try {
+      const x = await updateLook(true);
+      setU(x);
+      if (x.path && shortcutRunning() !== true) {
+        setText(`Installing ${x.latest}...`);
+        await install(x, log);
+        setText("Decky Loader couldn't install the update");
+      } else setText(x.why ? `Couldn't update: ${x.why}` : x.path ? "TailRemote is running" : "This is the latest version");
+    } catch (e) {
+      setText(`Couldn't update: ${e}`);
+    }
+    setBusy(false);
+  };
+  return (
+    <PanelSection title="Updates">
+      <PanelSectionRow>
+        <ToggleField
+          label="Update automatically"
+          description="When no game or stream is running"
+          checked={u.auto}
+          onChange={(on: boolean) => {
+            setU({ ...u, auto: on });
+            updateAuto(on).then(setU).catch(() => say("Couldn't save the update setting"));
+          }}
+        />
+      </PanelSectionRow>
+      <PanelSectionRow>
+        <ButtonItem layout="below" disabled={busy || streaming} description={text || `Version ${u.version}`} onClick={now}>
+          Check for updates
+        </ButtonItem>
+      </PanelSectionRow>
+    </PanelSection>
+  );
+}
+
 // What most people never need.
 function Advanced({ streaming, onRecord, onHost }: { streaming: boolean; onRecord: (on: boolean) => void; onHost: () => void }) {
   const [open, setOpen] = useState(false);
@@ -1305,6 +1353,7 @@ function Content() {
       <Picture streaming={streaming} />
       {ready && st.page === "none" && pc}
       <Advanced streaming={streaming} onRecord={setRec} onHost={() => lookAgain((n) => n + 1)} />
+      <Updates streaming={streaming} />
       {st.page !== "none" && <PanelSection>{button("Quit TailRemote", () => quitShortcut())}</PanelSection>}
     </>
   );
@@ -1447,6 +1496,13 @@ export default definePlugin(() => {
     },
   };
   const stopPads = watchPads();
+  // Nothing runs or is starting, and nobody is in TailRemote's own panel.
+  const idle = () => {
+    const r = (window as any).SteamUIStore?.RunningApps;
+    const inPanel = menuOpen && (window as any).DeckyPluginLoader?.deckyState?._activePlugin?.name === "TailRemote";
+    return Array.isArray(r) && !r.length && Date.now() - busy > 60000 && !inPanel;
+  };
+  const stopUpdates = keepUpdated(TR_VERSION, idle, say, log);
   // A session that ended while Steam or the plugin was down leaves the shortcut dressed.
   setTimeout(() => {
     if (localStorage.getItem(DRESS) && shortcutRunning() === false) void undress("left over from an earlier session");
@@ -1459,6 +1515,7 @@ export default definePlugin(() => {
     onDismount() {
       clearInterval(watching);
       stopPads();
+      stopUpdates();
       stopMenuWatch();
       rp.dispose();
       unHooks();

@@ -6,7 +6,7 @@ cd "$(dirname "$0")"
 [ -f dist/index.js ] || { echo "build first: npm run build" >&2; exit 1; }
 python3 - <<'P'
 import os, zipfile
-files = ["main.py", "plugin.json", "package.json", "LICENSE", "README.md", "dist/index.js", "py_modules/trhelper.py"]
+files = ["main.py", "plugin.json", "package.json", "LICENSE", "README.md", "dist/index.js", "py_modules/trhelper.py", "py_modules/trupdate.py"]
 for d, dirs, names in os.walk("client"):
     dirs[:] = sorted(x for x in dirs if x != "__pycache__")
     files += [os.path.join(d, n) for n in sorted(names) if ".bak" not in n]
